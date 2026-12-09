@@ -82,6 +82,10 @@ Codex, Antigravity, and opencode. For LM Studio, start its local server and send
 server log to read. Use the app on the same computer and user account that ran the tool.
 Local stats appear independently of the allowance accounts under **Add account**.
 
+When oMLX is running on this computer, **Now** shows its loaded models and today's request and token
+totals if oMLX usage history is enabled. Tokenrunway reads the local oMLX settings from `~/.omlx`
+or `OMLX_BASE_PATH` and uses the main API key from those settings for local requests.
+
 Antigravity stats are imported automatically from supported conversation databases under
 `~/.gemini/antigravity-cli/conversations`, `~/.gemini/antigravity`,
 `~/.gemini/antigravity/conversations`, and `~/.gemini/antigravity-ide/conversations`.

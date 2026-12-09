@@ -15,7 +15,7 @@ const SLOW_MS: i64 = 5 * 60_000;
 const MAX_BACKOFF_MS: i64 = 30 * 60_000;
 pub const REFRESH_DEBOUNCE_MS: i64 = 15_000;
 
-/// How often LM Studio's server is checked while it's installed.
+/// How often local model servers are checked.
 const LOCAL_MS: i64 = 15_000;
 
 pub async fn run(app: AppHandle) {
@@ -179,23 +179,35 @@ pub fn force(app: &AppHandle, id: Option<&str>) {
     st.wake.notify_one();
 }
 
-/// Checks LM Studio's server on this computer, and pushes the view when that changed.
+/// Checks local model servers on this computer and pushes changes.
 async fn probe_local(app: &AppHandle) {
+    use tokenrunway_core::local;
+
     let home = app.state::<AppState>().ctx.home.clone();
-    if !tokenrunway_core::local::lmstudio_installed(&home) {
-        return;
-    }
-    let port = tokenrunway_core::local::lmstudio_port(&home);
-    let probe = tokenrunway_core::local::probe_lmstudio(port).await;
+    let lmstudio = async {
+        if local::lmstudio_installed(&home) {
+            let port = local::lmstudio_port(&home);
+            (port, local::probe_lmstudio(port).await)
+        } else {
+            (0, None)
+        }
+    };
+    let ((port, probe), omlx) = tokio::join!(lmstudio, local::probe_omlx(&home));
+    let st = app.state::<AppState>();
     let changed = {
-        let st = app.state::<AppState>();
         let mut l = st.local.lock().unwrap();
         let changed = l.port != port || l.probe != probe;
         l.port = port;
         l.probe = probe;
         changed
     };
-    if changed {
+    let omlx_changed = {
+        let mut current = st.omlx.lock().unwrap();
+        let changed = *current != omlx;
+        *current = omlx;
+        changed
+    };
+    if changed || omlx_changed {
         broadcast(app);
     }
 }

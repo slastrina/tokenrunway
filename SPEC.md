@@ -179,6 +179,11 @@ is available it becomes `Update available: v0.2.0 →` (§11).
   servers answer only `/v1/models`, ids without load state), and today's requests and tokens from
   its logs, marked Free. No account or setup.
 
+- **oMLX card** (`local.rs`, polled every 15 s): while oMLX answers on 127.0.0.1, show loaded
+  models and today's recorded request and token totals. Read the port and main API key from the
+  local oMLX settings. Confirm server identity with `/health` before sending the key to the
+  loopback admin API. Missing usage history is shown as unavailable.
+
 ### 6.3 Dashboard window (resizable)
 For deeper analysis: stacked area of tokens/cost per day by model, harness or category; a calendar
 heatmap; a table of sessions (date, harness, project, model, tokens, cost, category, duration);

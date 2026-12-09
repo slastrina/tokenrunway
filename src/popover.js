@@ -102,18 +102,19 @@
     const a = S.app;
     if (!a) return bar() + '<div class="scroll" id="panel"></div>';
     if (a.loading) return viewLoading();
-    if (!a.accounts.length) return viewEmpty();
+    const local = localCard(a.local) + localCard(a.omlx, true);
+    if (!a.accounts.length && !local) return viewEmpty();
     const problems = a.accounts.filter((x) => PROBLEM.has(x.state)).length;
-    const right = problems
+    const add = `<button class="ib" data-act="add" data-k="add" aria-label="Add account">${ICON.plus()}</button>`;
+    const right = !a.accounts.length ? add : problems
       ? `<span class="chip lg st-warn" role="status">${ICON.warn()}${problems} need${problems === 1 ? 's' : ''} attention</span>`
       : `<button class="ib" data-act="copy-summary" data-k="copy-summary" aria-label="Copy a usage summary">${S.copied ? ICON.check(15, 1.8) : ICON.copy()}</button>`
-        + (isWin() ? '' : `<button class="ib" data-act="add" data-k="add" aria-label="Add account">${ICON.plus()}</button>`) + refreshBtn('', 'Refresh all');
+        + (isWin() ? '' : add) + refreshBtn('', 'Refresh all');
     return bar(right) + summary(a.summary)
-      + `<div class="scroll" id="panel" role="tabpanel" aria-labelledby="tab-now"><div class="list">${live(a)}${a.accounts.map(card).join('')}${localCard(a.local)}</div></div>`;
+      + `<div class="scroll" id="panel" role="tabpanel" aria-labelledby="tab-now"><div class="list">${live(a)}${a.accounts.map(card).join('')}${local}</div></div>`;
   }
 
-  // LM Studio on this computer (found by itself: its server on 127.0.0.1, and its logs).
-  function localCard(l) {
+  function localCard(l, omlx = false) {
     if (!l) return '';
     const dot = `<span class="ldot ${l.running ? 'on' : ''}" aria-hidden="true"></span>`;
     const sub = l.running
@@ -126,12 +127,15 @@
     if (l.running) {
       models = loaded.length
         ? loaded.map((m) => `<div class="lmodel"><span class="n" title="${esc(m.id)}">${esc(m.id)}</span><span class="m">${[m.quant, m.context ? `${ctx(m.context)} context` : ''].filter(Boolean).map(esc).join(' · ')}</span><span class="chip st-ok">Loaded</span></div>`).join('')
-        : `<p class="note">${l.knowsLoaded ? 'No model loaded' : 'Running'} · ${plural(chats.length, 'model')} downloaded${l.knowsLoaded ? ', loaded on the first request' : ''}</p>`;
+        : omlx && !l.knowsLoaded
+          ? '<p class="note">Model list unavailable</p>'
+          : `<p class="note">${l.knowsLoaded ? 'No model loaded' : 'Running'} · ${plural(chats.length, 'model')} downloaded${l.knowsLoaded ? ', loaded on the first request' : ''}</p>`;
     }
-    const today = l.todayRequests
-      ? `<div class="ltoday"><span class="caps">Today</span><span>${plural(l.todayRequests, 'request')} · ${C.tokens(l.todayTokens)} tokens</span><span class="free">Free</span></div>`
-      : `<div class="ltoday"><span class="caps">Today</span><span>No requests yet</span><span class="free">Free</span></div>`;
-    return `<article class="card local" aria-label="LM Studio, ${l.running ? 'running' : 'not running'}"><div class="acct-h">${tile('lmstudio', 'LM')}`
+    let usage = 'No requests yet';
+    if (l.todayRequests == null) usage = 'Usage unavailable';
+    else if (l.todayRequests) usage = `${plural(l.todayRequests, 'request')} · ${C.tokens(l.todayTokens)} tokens`;
+    const today = `<div class="ltoday"><span class="caps">Today</span><span>${usage}</span><span class="free">Free</span></div>`;
+    return `<article class="card local" aria-label="${esc(l.name)}, ${l.running ? 'running' : 'not running'}"><div class="acct-h">${tile(omlx ? 'omlx' : 'lmstudio', omlx ? 'oM' : 'LM')}`
       + `${idBlock({ name: l.name, plan: 'Local' }, sub)}</div>${models}${today}</article>`;
   }
 

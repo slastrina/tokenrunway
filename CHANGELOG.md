@@ -4,6 +4,12 @@ Each release's section becomes its GitHub release notes and the in-app "What's n
 `.github/workflows/release.yml`). Write for people using the app: what they can do now, in a
 sentence or two each.
 
+## [0.6.0] - 2026-12-09
+
+### Added
+
+- Now automatically shows your running oMLX server, loaded models, and today's request and token totals when oMLX usage history is available.
+
 ## [0.5.0] - 2026-11-27
 
 ### Added

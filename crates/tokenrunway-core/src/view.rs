@@ -54,15 +54,17 @@ pub struct AppView {
     pub tips: Vec<Tip>,
     /// LM Studio on this computer, while its server answers or it ran today (local.rs)
     pub local: Option<LocalServer>,
+    /// oMLX on this computer, while its server answers.
+    pub omlx: Option<LocalServer>,
     /// Where costs' prices come from (Settings → Fetch the latest prices)
     pub prices: PriceStatus,
 }
 
-/// A local model server: the Now tab's LM Studio card.
+/// A local model server card on the Now tab.
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalServer {
-    /// "LM Studio"
+    /// "LM Studio" or "oMLX"
     pub name: String,
     pub running: bool,
     pub port: u16,
@@ -70,9 +72,9 @@ pub struct LocalServer {
     pub models: Vec<LocalModel>,
     /// False when the server only says which models exist, not which are loaded
     pub knows_loaded: bool,
-    /// Since local midnight, from its logs
-    pub today_requests: u32,
-    pub today_tokens: u64,
+    /// Since local midnight. None when the server's usage data is unavailable.
+    pub today_requests: Option<u64>,
+    pub today_tokens: Option<u64>,
     /// The last request in its logs (ms)
     pub last_used: Option<i64>,
 }

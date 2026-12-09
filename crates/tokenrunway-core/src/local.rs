@@ -1,12 +1,12 @@
-//! Local model servers, found without setup: LM Studio's server on this computer (the Now tab's
-//! LM Studio card). Only ever 127.0.0.1, on the port in LM Studio's own server config.
+//! Local model servers on the Now tab. Probes connect to 127.0.0.1.
 //!
 //! - `GET /api/v0/models` (LM Studio's REST API) lists the downloaded models with their state
 //!   ("loaded" / "not-loaded"), quantisation and context length.
 //! - Older versions without it answer `GET /v1/models` (OpenAI-style, ids only): running, but which
 //!   model is loaded is unknown.
 
-use crate::view::LocalModel;
+use crate::view::{LocalModel, LocalServer};
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -94,6 +94,88 @@ pub async fn probe_lmstudio(port: u16) -> Option<Probe> {
         return Some(p);
     }
     get("/v1/models").await.as_ref().and_then(parse_v1)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OmlxSettings {
+    server: OmlxServerSettings,
+    auth: OmlxAuthSettings,
+}
+
+#[derive(Default, Deserialize)]
+struct OmlxServerSettings {
+    port: Option<u16>,
+}
+
+#[derive(Default, Deserialize)]
+struct OmlxAuthSettings {
+    api_key: Option<String>,
+}
+
+/// Reads oMLX's own settings and polls its local status, models, and daily usage.
+pub async fn probe_omlx(home: &Path) -> Option<LocalServer> {
+    let base = std::env::var_os("OMLX_BASE_PATH").map(PathBuf::from).unwrap_or_else(|| home.join(".omlx"));
+    if !base.is_dir() {
+        return None;
+    }
+    let settings: OmlxSettings =
+        std::fs::read_to_string(base.join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let port = std::env::var("OMLX_PORT").ok().and_then(|p| p.parse().ok()).or(settings.server.port).filter(|p| *p != 0).unwrap_or(8000);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(1500))
+        .build()
+        .ok()?;
+    let url = format!("http://127.0.0.1:{port}");
+    let health: Value = http.get(format!("{url}/health")).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    // Confirm the oMLX health response before sending the key to the configured port.
+    if health.get("default_model").is_none() || health.pointer("/engine_pool/model_count").and_then(Value::as_u64).is_none() {
+        return None;
+    }
+
+    let key = std::env::var("OMLX_API_KEY").ok().filter(|k| !k.is_empty()).or(settings.auth.api_key);
+    let get = |path: &str| {
+        let mut req = http.get(format!("{url}{path}"));
+        if let Some(key) = key.as_deref().filter(|k| !k.is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        async move { req.send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok() }
+    };
+    let (models, usage) = tokio::join!(get("/admin/api/models"), get("/admin/api/usage?range=today"));
+    let models = models.as_ref().and_then(|v| v.get("models")?.as_array());
+    let today = usage
+        .as_ref()
+        .filter(|v| v.get("enabled").and_then(Value::as_bool) == Some(true) && v.get("available").and_then(Value::as_bool) == Some(true))
+        .and_then(|v| {
+            let totals = v.get("totals")?;
+            Some((totals.get("requests")?.as_u64()?, totals.get("total_tokens")?.as_u64()?))
+        });
+
+    Some(LocalServer {
+        name: "oMLX".into(),
+        running: true,
+        port,
+        knows_loaded: models.is_some(),
+        models: models
+            .into_iter()
+            .flatten()
+            .filter(|m| m.get("is_hidden").and_then(Value::as_bool) != Some(true))
+            .filter_map(|m| {
+                Some(LocalModel {
+                    id: m.get("id")?.as_str()?.into(),
+                    kind: m.get("model_type").and_then(Value::as_str).unwrap_or("llm").into(),
+                    loaded: m.get("loaded").and_then(Value::as_bool) == Some(true),
+                    context: m.get("model_context_length").and_then(Value::as_u64),
+                    quant: None,
+                })
+            })
+            .collect(),
+        today_requests: today.map(|(requests, _)| requests),
+        today_tokens: today.map(|(_, tokens)| tokens),
+        last_used: None,
+    })
 }
 
 #[cfg(test)]

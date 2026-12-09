@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokenrunway_core::allowance::{self, alerts, snapshots::Snapshots, Accounts, Ctx, Live};
 use tokenrunway_core::forecast::{self, Thresholds};
 use tokenrunway_core::stats::Stats;
-use tokenrunway_core::view::{AppView, Detected, Settings};
+use tokenrunway_core::view::{AppView, Detected, LocalServer, Settings};
 
 /// When to poll an account next, and how it's been going.
 #[derive(Debug, Clone, Default)]
@@ -45,6 +45,7 @@ pub struct AppState {
     last_json: Mutex<String>,
     /// LM Studio's server as last probed (poll.rs, every 15 s while it's installed)
     pub local: Mutex<LocalProbe>,
+    pub omlx: Mutex<Option<LocalServer>>,
     /// Which price table is in use (prices.rs)
     pub prices: Mutex<tokenrunway_core::view::PriceStatus>,
 }
@@ -88,6 +89,7 @@ impl AppState {
             board: Mutex::new(Default::default()),
             last_json: Mutex::new(String::new()),
             local: Mutex::new(LocalProbe::default()),
+            omlx: Mutex::new(None),
             prices: Mutex::new(prices),
             data_dir,
         }
@@ -183,6 +185,7 @@ pub fn app_view(app: &AppHandle) -> AppView {
     let settings = st.settings.lock().unwrap().clone();
     let rattleboard_key = crate::board::has_key(app, &settings.rattleboard);
     let prices = st.prices.lock().unwrap().clone();
+    let omlx = st.omlx.lock().unwrap().clone();
     AppView {
         version: env!("CARGO_PKG_VERSION").into(),
         os: OS.into(),
@@ -200,6 +203,7 @@ pub fn app_view(app: &AppHandle) -> AppView {
         spend_month: st.stats.get().map(|s| s.spend_month(now)),
         hot: st.stats.get().map(|s| s.hot_sessions(now)).unwrap_or_default(),
         local: local_server(&st, now),
+        omlx,
         prices,
     }
 }
@@ -217,8 +221,8 @@ fn local_server(st: &AppState, now: i64) -> Option<tokenrunway_core::view::Local
         port: l.port,
         models: l.probe.as_ref().map(|p| p.models.clone()).unwrap_or_default(),
         knows_loaded: l.probe.as_ref().is_some_and(|p| p.knows_state),
-        today_requests,
-        today_tokens,
+        today_requests: Some(today_requests.into()),
+        today_tokens: Some(today_tokens),
         last_used,
     })
 }
