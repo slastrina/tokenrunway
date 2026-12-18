@@ -606,6 +606,6 @@ mod tests {
         assert_eq!(providers_for_client("codex-mcp-client"), vec!["openai"]);
         assert_eq!(providers_for_client("claude-code"), vec!["anthropic"]);
         assert!(providers_for_client("opencode").is_empty());
-        assert!(SKILL.starts_with("---\nname: tokenrunway\n"));
+        assert!(SKILL.replace("\r\n", "\n").starts_with("---\nname: tokenrunway\n"));
     }
 }

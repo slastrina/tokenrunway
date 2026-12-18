@@ -655,7 +655,8 @@ mod tests {
         std::fs::write(&f, "---\nname: tokenrunway\nold").unwrap();
         let hs = all(&env, &launch());
         assert_eq!(refresh_skills(&hs), vec![f.clone()]);
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), SKILL);
+        // Git may check SKILL.md out with CRLF on Windows; it's always written with LF.
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), SKILL.replace("\r\n", "\n"));
         assert!(!env.home.join(".cursor/skills/tokenrunway/SKILL.md").exists(), "nothing new is created");
     }
 
