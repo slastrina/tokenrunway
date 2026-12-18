@@ -62,6 +62,7 @@ fn month_window(spend: f64, limit: Option<f64>, now: i64) -> Reading {
         resets_at: Some(next),
         length_ms: Some(next - start),
         money: Some(Money { used: spend, limit }),
+        credits: None,
         at: now,
     }
 }

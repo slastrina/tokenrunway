@@ -143,7 +143,9 @@ catches anything the watchers miss.
   goes in the tooltip): choose between *none*, *% left*, *$ left*, *runway* (time to run out, or
   to the reset), or *$ today*: API-equivalent spend since local midnight from the agents' logs
   (`$12.40`, `$318`, `$12.3k`), refreshed as the logs are read. *$ left* is limit minus spent for
-  money windows (budgets, credit limits) and, for plan windows, an estimate at API prices from
+  money windows (budgets, credit limits; ChatGPT credit caps at Settings → *ChatGPT credits per $1*,
+  `creditsPerUsd`, default 25: OpenAI's credit rates are 25× its API dollar rates, and it publishes
+  no price per credit) and, for plan windows, an estimate at API prices from
   this cycle's work (`~$590`: $400 of work at 40% used), not shown under 5% used. Settings → Show
   (`menubarWindow`) picks what the label follows: auto (`""`, the lowest of all: most urgent, or
   fewest dollars for *$ left*), one account's lowest window (`acct/`), or one window

@@ -4,6 +4,12 @@ Each release's section becomes its GitHub release notes and the in-app "What's n
 `.github/workflows/release.yml`). Write for people using the app: what they can do now, in a
 sentence or two each.
 
+## [0.7.0] - 2026-12-18
+
+### Added
+
+- ChatGPT Business and Enterprise credit limits now show an approximate dollar value next to the credits (`5,247 / 10,000 credits · ~$210 / $400`), and count toward the *$ left* menubar label. OpenAI doesn't publish a price per credit, so Tokenrunway assumes 25 credits per $1, which matches OpenAI's API rates. You can change this in Settings → Spend goals → ChatGPT credits per $1.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

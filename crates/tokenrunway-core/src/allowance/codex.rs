@@ -11,7 +11,7 @@
 //!
 //! The plan comes from the id token's claims (decoded, not verified: it's only shown).
 
-use super::{AccountRecord, BoxFuture, Ctx, Fetched, Provider, ProviderError, Reading, MIN_MS};
+use super::{AccountRecord, BoxFuture, Ctx, Fetched, Money, Provider, ProviderError, Reading, MIN_MS};
 use crate::view::Detected;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -113,6 +113,7 @@ fn reading(used_percent: f64, minutes: Option<i64>, resets_at: Option<i64>, fall
         resets_at,
         length_ms: minutes.map(|m| m * MIN_MS),
         money: None,
+        credits: None,
         at,
     }
 }
@@ -160,6 +161,7 @@ pub fn parse_remote(v: &Value, now: i64) -> Result<(Vec<Reading>, Option<String>
                 resets_at,
                 length_ms: None,
                 money: None,
+                credits: num("used").map(|used| Money { used, limit: num("limit") }),
                 at: now,
             });
         }
@@ -363,6 +365,9 @@ mod tests {
         assert_eq!((w[0].id.as_str(), w[0].label.as_str()), ("credits", "Credit limit"));
         assert!((w[0].used - 0.5246507).abs() < 1e-6);
         assert_eq!(w[0].abs.as_deref(), Some("5,247 / 10,000 credits"));
+        let c = w[0].credits.unwrap();
+        assert!((c.used - 5246.507).abs() < 1e-3);
+        assert_eq!(c.limit, Some(10_000.0));
         assert_eq!(w[0].resets_at, Some(1_793_491_200_000));
     }
 

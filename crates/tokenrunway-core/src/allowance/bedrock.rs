@@ -228,6 +228,7 @@ fn window(c: &Cache, limit_override: Option<f64>, now: i64) -> Reading {
         resets_at: Some(next),
         length_ms: Some(next - start),
         money: Some(Money { used: c.spend, limit }),
+        credits: None,
         at: c.spend_at,
     }
 }

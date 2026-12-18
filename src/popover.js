@@ -793,7 +793,8 @@
       + '<div class="group"><span class="caps">Spend goals</span><div class="box">'
       + `<div class="srow"><span class="t"><b>Daily</b><span>API-equivalent, from your agents' logs. 0 is off.</span></span><span class="unit pre">$</span>${numField('budgetDaily', st.budgetDaily || 0, 'Daily spend goal in dollars', 0, 100000, '')}</div>`
       + `<div class="srow"><span class="t"><b>Monthly</b></span><span class="unit pre">$</span>${numField('budgetMonthly', st.budgetMonthly || 0, 'Monthly spend goal in dollars', 0, 1000000, '')}</div>`
-      + `<div class="srow"><span class="t"><b>Notify at 80% and 100%</b></span>${sw('notifyBudget', st.notifyBudget, 'Notify when a spend goal is close or reached')}</div></div></div>`
+      + `<div class="srow"><span class="t"><b>Notify at 80% and 100%</b></span>${sw('notifyBudget', st.notifyBudget, 'Notify when a spend goal is close or reached')}</div>`
+      + `<div class="srow"><span class="t"><b>ChatGPT credits per $1</b><span>Shows credit limits in dollars. An estimate: OpenAI publishes no price, and 25 matches its API rates.</span></span>${numField('creditsPerUsd', st.creditsPerUsd || 25, 'ChatGPT credits per dollar', 1, 1000, 'cr')}</div></div></div>`
       + '<div class="group"><span class="caps">Notifications</span><div class="box">'
       + (paused ? `<div class="srow"><span class="t"><b>Paused</b><span>${st.pausedUntil > 8e15 ? 'Until you resume' : 'Until ' + esc(C.when(st.pausedUntil))}</span></span><button class="btn s24" data-act="resume" data-k="resume">Resume</button></div>` : '')
       + `<div class="srow"><span class="t"><b>Thresholds</b><span>When a window passes the warning or critical level</span></span>${sw('notifyThresholds', st.notifyThresholds, 'Notify at thresholds')}</div>`

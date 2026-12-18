@@ -52,6 +52,7 @@ pub fn parse_limit(v: &Value, id: &str, label: &str, now: i64) -> Result<Option<
         resets_at: wait.filter(|_| left <= 0.0).map(|w| now + (w * 1000.0) as i64),
         length_ms: num("windowSizeSeconds").filter(|s| *s > 0.0).map(|s| (s * 1000.0) as i64),
         money: None,
+        credits: None,
         at: now,
     }))
 }

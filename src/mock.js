@@ -25,7 +25,7 @@
 
   const rbDefault = { mode: 'off', url: '', name: '', rows: 6, cols: 22, kind: '', target: '', alerts: 'alerts', card: false, unused: true };
   const settings = {
-    menubarLabel: q.get('label') || 'runway', menubarWindow: '', budgetDaily: 75, budgetMonthly: 1500, notifyBudget: true, notifyBurn: true, notifyUnused: q.get('toast') === 'unused', density: scenario === 'compact' ? 'compact' : 'comfortable', warnAt: 75, critAt: 90, leadMinutes: 60,
+    menubarLabel: q.get('label') || 'runway', menubarWindow: '', budgetDaily: 75, budgetMonthly: 1500, creditsPerUsd: 25, notifyBudget: true, notifyBurn: true, notifyUnused: q.get('toast') === 'unused', density: scenario === 'compact' ? 'compact' : 'comfortable', warnAt: 75, critAt: 90, leadMinutes: 60,
     notifyThresholds: true, notifyProjection: true, notifyReset: false, pausedUntil: 0, requestAt: 85,
     admins: { 'acct-1': { name: 'Jordan Lee', email: 'jordan@iokig.com', slack: '@Jordan Lee', teams: '' } },
     myName: 'Sam', updateCheck: true, fetchPrices: true, startAtLogin: false,

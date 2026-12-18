@@ -65,6 +65,7 @@ fn limit_window(spent: f64, limit: f64, interval: Option<&str>, resets_at: Optio
         resets_at: resets_at.or(next.map(|n| n.0)),
         length_ms: next.map(|n| n.1),
         money: None,
+        credits: None,
         at: now,
     }
 }
@@ -112,6 +113,7 @@ pub fn parse_key(v: &Value, now: i64) -> Result<Fetched, ProviderError> {
                 resets_at: next.map(|n| n.0),
                 length_ms: Some(DAY_MS),
                 money: None,
+                credits: None,
                 at: now,
             });
         }
@@ -139,6 +141,7 @@ pub fn parse_credits(v: &Value, now: i64) -> Option<Reading> {
         resets_at: None,
         length_ms: None,
         money: None,
+        credits: None,
         at: now,
     })
 }

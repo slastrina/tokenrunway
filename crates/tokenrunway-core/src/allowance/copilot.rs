@@ -172,6 +172,7 @@ fn window(id: &str, label: &str, used: f64, total: f64, reset: Option<i64>, now:
         resets_at: reset,
         length_ms: reset.map(|r| r - month_before(r)),
         money: None,
+        credits: None,
         at: now,
     }
 }

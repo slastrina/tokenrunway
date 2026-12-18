@@ -201,6 +201,7 @@ fn parse_report(bytes: &[u8], at: i64) -> Result<Fetched, ProviderError> {
                 resets_at: bucket["reset_time"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.timestamp_millis()),
                 length_ms,
                 money: None,
+                credits: None,
                 at,
             });
         }

@@ -185,6 +185,7 @@ pub fn parse_summary(v: &Value, now: i64) -> Result<(Vec<Reading>, Option<String
             resets_at: end,
             length_ms,
             money: None,
+            credits: None,
             at: now,
         });
     }
@@ -203,6 +204,7 @@ pub fn parse_summary(v: &Value, now: i64) -> Result<(Vec<Reading>, Option<String
             resets_at: end,
             length_ms,
             money: Some(Money { used, limit }),
+            credits: None,
             at: now,
         });
     }
@@ -225,6 +227,7 @@ pub fn parse_period(v: &Value, now: i64) -> Result<Vec<Reading>, ProviderError> 
         resets_at: end,
         length_ms: start.zip(end).map(|(s, e)| e - s).filter(|l| *l > 0),
         money: None,
+        credits: None,
         at: now,
     }])
 }

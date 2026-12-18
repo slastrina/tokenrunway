@@ -165,6 +165,10 @@ pub struct Reading {
     /// The window's fixed length, for the pace tick (5 h, 7 d, this calendar month)
     pub length_ms: Option<i64>,
     pub money: Option<Money>,
+    /// Set for credit windows (ChatGPT Business and Enterprise credit caps), in credits: shown in
+    /// dollars at the user's credits-per-dollar rate (`Settings::credits_per_usd`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<Money>,
     /// When the provider's number is from (ms)
     pub at: i64,
 }
@@ -392,6 +396,9 @@ pub fn account_view(
                         money: r.money,
                     };
                     let mut w = forecast::window_view(&input, &history(&r.id), now, th);
+                    if let Some(c) = r.credits {
+                        credits_in_usd(&mut w, c, th.credits_per_usd);
+                    }
                     if stale {
                         // Forecasts are paused until a fresh reading (States.dc.html).
                         w.proj = None;
@@ -486,6 +493,28 @@ pub fn title_case(s: &str) -> String {
 }
 
 /// "$184", "$1,240", "$12.40"
+/// A credit window in dollars at `per_usd` credits per dollar: "5,247 / 10,000 credits" gains
+/// " · ~$210 / $400", and the dollars left count as an estimate for the menubar's *$ left*.
+pub fn credits_in_usd(w: &mut WindowView, c: Money, per_usd: f64) {
+    if !(per_usd.is_finite() && per_usd > 0.0) {
+        return;
+    }
+    let used = c.used / per_usd;
+    let dollars = match c.limit {
+        Some(limit) => {
+            let limit = limit / per_usd;
+            w.left_usd = Some((limit - used).max(0.0));
+            w.left_estimate = true;
+            format!("~{} / {}", usd(used), usd(limit))
+        }
+        None => format!("~{}", usd(used)),
+    };
+    w.abs = Some(match w.abs.take() {
+        Some(a) => format!("{a} · {dollars}"),
+        None => dollars,
+    });
+}
+
 pub fn usd(v: f64) -> String {
     if v.abs() >= 100.0 {
         let n = v.round() as i64;
@@ -584,6 +613,24 @@ mod tests {
     }
 
     #[test]
+    fn credit_windows_in_dollars() {
+        let base = WindowView { abs: Some("5,247 / 10,000 credits".into()), ..Default::default() };
+        let mut w = base.clone();
+        credits_in_usd(&mut w, Money { used: 5246.5, limit: Some(10_000.0) }, 25.0);
+        assert_eq!(w.abs.as_deref(), Some("5,247 / 10,000 credits · ~$210 / $400"));
+        assert_eq!((w.left_usd.map(|d| d.round()), w.left_estimate), (Some(190.0), true));
+        // A user's own rate, and no cap.
+        let mut w = base.clone();
+        credits_in_usd(&mut w, Money { used: 500.0, limit: None }, 50.0);
+        assert_eq!((w.abs.as_deref(), w.left_usd), (Some("5,247 / 10,000 credits · ~$10"), None));
+        // A broken rate leaves the window alone.
+        let mut w = base.clone();
+        credits_in_usd(&mut w, Money { used: 500.0, limit: Some(1000.0) }, 0.0);
+        assert_eq!(w.abs, base.abs);
+        assert_eq!(crate::view::Settings { credits_per_usd: -1.0, ..Default::default() }.credits_per_usd(), 25.0);
+    }
+
+    #[test]
     fn a_short_rate_limit_keeps_the_last_reading() {
         let now = 10 * HOUR_MS;
         let acct = AccountRecord { provider: "anthropic".into(), method: "cli".into(), ..Default::default() };
@@ -596,6 +643,7 @@ mod tests {
             resets_at: Some(now + HOUR_MS),
             length_ms: Some(5 * HOUR_MS),
             money: None,
+            credits: None,
             at: now - 60_000,
         };
         let live = |age: i64, error: ProviderError| Live {
@@ -650,6 +698,7 @@ mod tests {
             resets_at: Some(now + time_left),
             length_ms,
             money: None,
+            credits: None,
             at: now,
         };
         let windows = vec![

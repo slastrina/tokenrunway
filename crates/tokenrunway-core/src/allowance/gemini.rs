@@ -118,6 +118,7 @@ pub fn parse_quota(v: &Value, now: i64) -> Result<Vec<Reading>, ProviderError> {
             resets_at,
             length_ms: Some(DAY_MS),
             money: None,
+            credits: None,
             at: now,
         });
     }

@@ -274,6 +274,20 @@ pub struct Settings {
     pub rattleboard: RattleboardSettings,
     /// The weekly recap and plan prices (insights.rs)
     pub insights: InsightSettings,
+    /// ChatGPT credits per US dollar, for showing credit limits in dollars (an estimate; OpenAI
+    /// publishes no price per credit). 0 or less means the default.
+    pub credits_per_usd: f64,
+}
+
+impl Settings {
+    /// `credits_per_usd`, or the default when it isn't a usable number.
+    pub fn credits_per_usd(&self) -> f64 {
+        if self.credits_per_usd.is_finite() && self.credits_per_usd > 0.0 {
+            self.credits_per_usd
+        } else {
+            crate::forecast::DEFAULT_CREDITS_PER_USD
+        }
+    }
 }
 
 /// Which price table costs come from, for the line under Settings → Fetch the latest prices.
@@ -354,6 +368,7 @@ impl Default for Settings {
             start_at_login: false,
             rattleboard: RattleboardSettings::default(),
             insights: InsightSettings::default(),
+            credits_per_usd: crate::forecast::DEFAULT_CREDITS_PER_USD,
         }
     }
 }

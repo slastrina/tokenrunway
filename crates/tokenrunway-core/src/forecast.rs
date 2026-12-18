@@ -77,21 +77,28 @@ pub const RECENT_HOLDS_MS: i64 = 5 * 60 * 60 * 1000;
 const MIN_PACE: f64 = 10.0;
 const MIN: i64 = 60 * 1000;
 
+/// ChatGPT credits per dollar. OpenAI publishes no price per credit, but its credit rates are 25×
+/// the API's dollar rates for every model listed on both (GPT-6.2 Sol: 250 credits or $10 per 1M
+/// output tokens), so a credit is worth about 4¢. Users can change it in Settings.
+pub const DEFAULT_CREDITS_PER_USD: f64 = 25.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Thresholds {
     pub warn_at: f64,
     pub crit_at: f64,
+    /// Credits per US dollar, for showing credit windows in dollars (`Settings::credits_per_usd`)
+    pub credits_per_usd: f64,
 }
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Self { warn_at: 75.0, crit_at: 90.0 }
+        Self { warn_at: 75.0, crit_at: 90.0, credits_per_usd: DEFAULT_CREDITS_PER_USD }
     }
 }
 
 impl From<&Settings> for Thresholds {
     fn from(s: &Settings) -> Self {
-        Self { warn_at: s.warn_at, crit_at: s.crit_at }
+        Self { warn_at: s.warn_at, crit_at: s.crit_at, credits_per_usd: s.credits_per_usd() }
     }
 }
 

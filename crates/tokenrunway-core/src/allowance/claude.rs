@@ -168,6 +168,7 @@ pub fn parse_usage(v: &Value, at: i64) -> Result<Vec<Reading>, ProviderError> {
             resets_at: w.get("resets_at").and_then(ts),
             length_ms: Some(len),
             money: None,
+            credits: None,
             at,
         });
     }
@@ -193,7 +194,18 @@ pub fn parse_usage(v: &Value, at: i64) -> Result<Vec<Reading>, ProviderError> {
                 continue;
             }
             let group = id.strip_prefix("weekly-").map(str::to_owned);
-            out.push(Reading { id, group, label, used: pct / 100.0, abs: None, resets_at, length_ms: Some(len), money: None, at });
+            out.push(Reading {
+                id,
+                group,
+                label,
+                used: pct / 100.0,
+                abs: None,
+                resets_at,
+                length_ms: Some(len),
+                money: None,
+                credits: None,
+                at,
+            });
         }
     }
     // Extra usage (spend beyond the plan), when it's on.
@@ -219,6 +231,7 @@ pub fn parse_usage(v: &Value, at: i64) -> Result<Vec<Reading>, ProviderError> {
             resets_at: None,
             length_ms: None,
             money: Some(Money { used, limit }),
+            credits: None,
             at,
         });
     }
