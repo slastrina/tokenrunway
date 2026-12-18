@@ -89,6 +89,8 @@ code { font-family: var(--mono); font-size: 11px; color: var(--fg1); }
 .win-h .wa { font-size: var(--fs-sm); color: var(--fg3); }
 .win-h .wa { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .win-h .wa + .wa.cyc::before { content: "· "; }
+.win-usd { font-size: var(--fs-sm); color: var(--fg2); margin: -4px 0 -2px; font-variant-numeric: tabular-nums; }
+.win-usd span { color: var(--fg3); }
 .win-h .wp { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--t); }
 .ubar { height: var(--bar-h); border-radius: var(--r-bar); background: var(--track); position: relative; overflow: hidden; }
 .ubar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--f); border-radius: var(--r-bar); }
@@ -385,6 +387,14 @@ textarea.field { scrollbar-width: thin; scrollbar-color: var(--line-strong) tran
 .srow.rb-note { min-height: 0; padding: 6px 12px; }
 .srow.rb-note p { margin: 0; font-size: 11.5px; line-height: 1.4; }
 .srow.rb-note .hint { color: var(--fg2); }
+.ag-file { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--fs-sm); }
+.ag-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; word-break: break-all; user-select: text; }
+.ag-diff { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.5; background: var(--bg2, rgba(127,127,127,.1)); border-radius: 6px; padding: 6px 8px; max-height: 180px; overflow: auto; user-select: text; }
+.ag-diff div { white-space: pre; color: var(--fg3); }
+.ag-diff .add { color: var(--ok-text, #2f7d46); }
+.ag-diff .del { color: var(--crit-text); }
+.ag-btns { display: flex; gap: 8px; justify-content: flex-end; }
+.srow .t p { margin: 2px 0 0; font-size: 11.5px; line-height: 1.4; }
 .btn.danger { color: var(--crit-text); }
 .switch:disabled { opacity: .45; }
 

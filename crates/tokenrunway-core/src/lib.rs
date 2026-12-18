@@ -5,6 +5,7 @@
 //! - activity (local logs): `ingest`, `pricing`, `categorise`, `store`, behind the `stats::Stats` facade
 //! - allowances (providers): `allowance`, `forecast`
 
+pub mod agent;
 pub mod allowance;
 pub mod categorise;
 pub mod cli;

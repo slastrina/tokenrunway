@@ -25,7 +25,7 @@
 
   const rbDefault = { mode: 'off', url: '', name: '', rows: 6, cols: 22, kind: '', target: '', alerts: 'alerts', card: false, unused: true };
   const settings = {
-    menubarLabel: q.get('label') || 'runway', menubarWindow: '', budgetDaily: 75, budgetMonthly: 1500, creditsPerUsd: 25, notifyBudget: true, notifyBurn: true, notifyUnused: q.get('toast') === 'unused', density: scenario === 'compact' ? 'compact' : 'comfortable', warnAt: 75, critAt: 90, leadMinutes: 60,
+    menubarLabel: q.get('label') || 'runway', menubarWindow: '', budgetDaily: 75, budgetMonthly: 1500, creditsPerUsd: 25, creditsShow: 'both', agentPauseLeft: 10, notifyBudget: true, notifyBurn: true, notifyUnused: q.get('toast') === 'unused', density: scenario === 'compact' ? 'compact' : 'comfortable', warnAt: 75, critAt: 90, leadMinutes: 60,
     notifyThresholds: true, notifyProjection: true, notifyReset: false, pausedUntil: 0, requestAt: 85,
     admins: { 'acct-1': { name: 'Jordan Lee', email: 'jordan@iokig.com', slack: '@Jordan Lee', teams: '' } },
     myName: 'Sam', updateCheck: true, fetchPrices: true, startAtLogin: false,
@@ -47,6 +47,7 @@
     windows: [
       { ...win('5h', 'Codex 5-hour', null, 12, 3 * H + 52 * M, 23, 52, 'ok', 'On track'), cycleSpend: 3.1 },
       { ...win('weekly', 'Codex weekly', null, 31, 4 * D + 6 * H, 39, 79, 'ok', 'On track'), cycleSpend: 57.8 },
+      ...(q.get('credits') ? [{ ...win('credits', 'Credit limit', '57,493 / 125,000 credits', 46, 13 * D, 40, 60, 'ok', 'On track'), absUsd: '~$2,300 of $5,000' }] : []),
     ],
   });
   const bedrock = () => ({
@@ -433,6 +434,12 @@
     get_session: ({ sessionId }) => session(sessionId),
     take_dashboard_target: () => { const t = dashTarget; dashTarget = null; return t; },
     list_detected: () => detected,
+    agents_list: () => ({ exe: '/Applications/Tokenrunway.app/Contents/MacOS/tokenrunway', warning: null, harnesses: [
+      { id: 'claude-code', name: 'Claude Code', installed: true, connected: q.get('agents') === 'on', skill: true, watches: 'Claude', config: '~/.claude.json', note: 'Start a new Claude Code session to pick it up.' },
+      { id: 'codex', name: 'Codex CLI', installed: true, connected: false, skill: true, watches: 'ChatGPT', config: '~/.codex/config.toml', note: 'Start a new Codex session to pick it up.' },
+      { id: 'gemini', name: 'Gemini CLI', installed: false, connected: false, skill: true, watches: 'Gemini', config: '~/.gemini/settings.json', note: '' },
+    ] }),
+    agents_preview: () => ({ token: 't', files: [{ path: '~/.codex/config.toml', action: 'edit', diff: ['  model = "gpt-6.2-sol"', '+ ', '+ [mcp_servers.tokenrunway]', '+ command = "/Applications/Tokenrunway.app/Contents/MacOS/tokenrunway"', '+ args = ["--mcp", "--provider", "openai", "--wait-minutes", "55"]', '+ tool_timeout_sec = 3360'] }, { path: '~/.agents/skills/tokenrunway/SKILL.md', action: 'create', diff: ['+ ---', '+ name: tokenrunway'] }] }),
     list_aws_profiles: () => ['iokig-prod', 'default'],
     add_account: async ({ provider, method, label, key }) => {
       // ?login=cancel: the login window is closed before signing in.

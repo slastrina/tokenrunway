@@ -7,6 +7,7 @@
 //! left on, "now", "settings", "update"), `tr://info` and `tr://update-progress` (updates).
 
 mod activity;
+mod agents;
 mod board;
 mod cli;
 mod commands;
@@ -257,6 +258,9 @@ pub fn run() {
             board::rattleboard_test,
             board::rattleboard_disconnect,
             notify::test_notification,
+            agents::agents_list,
+            agents::agents_preview,
+            agents::agents_apply,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -265,6 +269,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             debug(&format!("launch v{} data {}", env!("CARGO_PKG_VERSION"), dir.display()));
             app.manage(AppState::new(dir));
+            agents::refresh_skills();
             create_popover(&h)?;
             notify::init(&h);
             TrayIconBuilder::with_id("main")

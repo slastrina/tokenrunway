@@ -4,6 +4,17 @@ Each release's section becomes its GitHub release notes and the in-app "What's n
 `.github/workflows/release.yml`). Write for people using the app: what they can do now, in a
 sentence or two each.
 
+## [0.8.0] - 2026-12-18
+
+### Added
+
+- **Agents pause at your limit.** Settings → Agents connects Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and opencode to Tokenrunway. When a limit that resets (5-hour, daily, weekly or monthly) gets down to your pause point (10% left by default), the agent finishes what it's editing, tells you, waits for the reset, and then carries on by itself. Each agent watches its own plan. You see every config change before it's made, and edited files are backed up first.
+- Choose whether credit limits show credits, dollars, or both (Settings → Spend goals → Credit limits show).
+
+### Fixed
+
+- The approximate dollars for ChatGPT credit limits now go on their own line instead of being cut off next to the credits.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added

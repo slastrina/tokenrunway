@@ -249,6 +249,30 @@ any window, tray icon or single-instance check starts (src-tauri/src/cli.rs; for
   Windows it's `tokenrunway.exe` in the install folder (it attaches to the calling console); the
   AppImage takes the same arguments.
 
+### 6.7 Agents pause at the user's limit (agent.rs, src-tauri/src/agents)
+- `tokenrunway --mcp` is a stdio MCP server (the same protocol handling as Rattleboard's) with two
+  read-only tools. `check_runway` answers `continue`, `pause` or `unknown`, from `status.json`.
+  `wait_for_reset` blocks, re-reading every minute, until the pause is over, or for up to
+  `--wait-minutes` (default 9, max 55); the agent repeats it until it says `continue`.
+- It pauses when a window **that resets** (5-hour, daily, weekly, monthly, a credit cap with a reset
+  date) has `agentPauseLeft`% left or less (Settings → Agents, default 10, 0 = never). A window with
+  no reset never pauses, and a reset time already in the past counts as reset. `--provider`
+  narrows it to the agent's own plan (Claude Code: anthropic, Codex: openai, Gemini CLI: gemini,
+  Cursor: cursor, VS Code: copilot, opencode: any). Without `--provider`, the plan comes from the
+  MCP client's name. A missing or stale status file, or no matching account, gives `unknown`, and
+  the agent keeps working.
+- The server's `instructions` and the skill (`skills/tokenrunway/SKILL.md`, embedded) tell the
+  agent to check before and between major steps. On `pause`, it finishes the edit in progress,
+  tells the user once, waits, then resumes.
+- Settings → Agents connects Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and opencode. It
+  writes the MCP entry and the skill, previews every file change and asks for Confirm, and backs up
+  edited files (`*.tokenrunway-backup-<time>`). Disconnecting takes out exactly what was added
+  (`agents.json` remembers what it created). Codex and Gemini get a 56-minute tool timeout and
+  55-minute waits; the others keep 9-minute waits, which is under their default timeouts. Skills
+  installed by an earlier version are refreshed at launch in release builds.
+- `status.json` carries `agentPauseLeft` for this. Credit windows carry `absUsd` (the dollars, on
+  a line of their own) as set by `creditsShow` (`both` | `credits` | `dollars`).
+
 ## 7. Architecture
 
 ```

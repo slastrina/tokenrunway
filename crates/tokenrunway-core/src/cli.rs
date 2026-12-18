@@ -39,6 +39,8 @@ pub struct StatusFile {
     pub accounts: Vec<StatusAccount>,
     /// API-equivalent spend since local midnight; None until the logs are read
     pub spend_today: Option<f64>,
+    /// Agents pause at this % left (Settings → Agents; agent.rs); None from an older app
+    pub agent_pause_left: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -76,6 +78,8 @@ pub struct StatusWindow {
     pub id: String,
     pub label: String,
     pub abs: Option<String>,
+    /// A credit window's dollars ("~$210 of $400")
+    pub abs_usd: Option<String>,
     pub pct: f64,
     pub resets_at: Option<i64>,
     pub out_at: Option<i64>,
@@ -116,6 +120,7 @@ impl StatusFile {
                             id: w.id.clone(),
                             label: w.label.clone(),
                             abs: w.abs.clone(),
+                            abs_usd: w.abs_usd.clone(),
                             pct: w.pct,
                             resets_at: w.resets_at,
                             out_at: w.out_at,
@@ -126,6 +131,7 @@ impl StatusFile {
                 })
                 .collect(),
             spend_today: v.spend_today,
+            agent_pause_left: Some(v.settings.agent_pause_left),
         }
     }
 
@@ -276,6 +282,7 @@ pub fn status_text(status: Option<&StatusFile>, spend_today: Option<f64>, now: i
                     None => String::new(),
                 };
                 let abs = w.abs.as_deref().map(|x| format!("  {}", p.dim(x))).unwrap_or_default();
+                let abs = abs + &w.abs_usd.as_deref().map(|x| format!(" {}", p.dim(&format!("· {x}")))).unwrap_or_default();
                 out += &format!(
                     "  {} {}{abs}\n    {}{}\n",
                     pad(&w.label, lw),
@@ -532,6 +539,8 @@ Commands:
   statusline        One short line for a shell prompt or Claude Code's status line
   today [--json]    Today's spend by harness, model and project
   guard [options]   Exit 0 if it's safe to start work, 1 if a window is over the limit
+  --mcp             An MCP server for AI agents: check_runway and wait_for_reset
+                    (Settings → Agents connects your agent apps to it)
   --help            This help
   --version         The version
 

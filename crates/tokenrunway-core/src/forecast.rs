@@ -88,17 +88,29 @@ pub struct Thresholds {
     pub crit_at: f64,
     /// Credits per US dollar, for showing credit windows in dollars (`Settings::credits_per_usd`)
     pub credits_per_usd: f64,
+    pub credits_show: CreditsShow,
+}
+
+/// What a credit window's card shows (`Settings::credits_show`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CreditsShow {
+    /// The credits, and the dollars on a line of their own
+    #[default]
+    Both,
+    Credits,
+    Dollars,
 }
 
 impl Default for Thresholds {
     fn default() -> Self {
-        Self { warn_at: 75.0, crit_at: 90.0, credits_per_usd: DEFAULT_CREDITS_PER_USD }
+        Self { warn_at: 75.0, crit_at: 90.0, credits_per_usd: DEFAULT_CREDITS_PER_USD, credits_show: CreditsShow::Both }
     }
 }
 
 impl From<&Settings> for Thresholds {
     fn from(s: &Settings) -> Self {
-        Self { warn_at: s.warn_at, crit_at: s.crit_at, credits_per_usd: s.credits_per_usd() }
+        Self { warn_at: s.warn_at, crit_at: s.crit_at, credits_per_usd: s.credits_per_usd(), credits_show: s.credits_show }
     }
 }
 
@@ -249,6 +261,7 @@ where
         cycle_spend: None,
         left_usd: w.money.and_then(|m| Some((m.limit? - m.used).max(0.0))),
         left_estimate: false,
+        abs_usd: None,
     }
 }
 

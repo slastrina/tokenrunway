@@ -167,6 +167,16 @@ first; spend comes straight from your agents' logs. Set `NO_COLOR=1` to turn col
 }
 ```
 
+## Agents: pause at your limit
+
+Settings → **Agents** connects Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and opencode to
+Tokenrunway as an MCP server (`tokenrunway --mcp`), and installs a skill that tells the agent how to
+use it. The agent checks your allowance before and during long tasks. When a limit that resets
+(5-hour, daily, weekly, monthly) gets down to your pause point (**Pause agents at**, 10% left by
+default), the agent finishes what it's editing, tells you, waits for the reset, and then carries on
+by itself. Each agent watches its own plan: Claude Code watches Claude, Codex watches ChatGPT, and
+so on. You see every config change before it's made, and edited files are backed up first.
+
 ## Rattleboard
 
 Tokenrunway can show its alerts, and an "AI runway" card, on a [Rattleboard](https://github.com/slastrina/rattleboard)

@@ -1,5 +1,5 @@
 //! The `tokenrunway` command line: the app's own executable with a subcommand (`status`,
-//! `statusline`, `today`, `guard`, `--help`, `--version`) prints and exits before any window, tray icon
+//! `statusline`, `today`, `guard`, `--mcp`, `--help`, `--version`) prints and exits before any window, tray icon
 //! or single-instance check starts. The formatting is in tokenrunway_core::cli; this reads the
 //! app's `status.json` and `activity.db`, and on Windows borrows the parent's console (the app
 //! is a GUI-subsystem program, which has none of its own).
@@ -14,7 +14,7 @@ use tokenrunway_core::view::AppView;
 pub fn run_from_args() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first()?.as_str();
-    if !matches!(cmd, "status" | "statusline" | "today" | "guard" | "help" | "--help" | "-h" | "--version" | "-V" | "version") {
+    if !matches!(cmd, "status" | "statusline" | "today" | "guard" | "--mcp" | "help" | "--help" | "-h" | "--version" | "-V" | "version") {
         // Anything else (macOS's -psn_…, autostart's flags) is for the app.
         return None;
     }
@@ -23,6 +23,19 @@ pub fn run_from_args() -> Option<i32> {
     let json = rest.contains(&"--json");
     if cmd == "guard" {
         return Some(guard(&rest, json));
+    }
+    if cmd == "--mcp" {
+        // An MCP server for agent apps on stdin and stdout (agent.rs); errors go to stderr.
+        let opts = match tokenrunway_core::agent::ServeOpts::parse(rest.iter().copied()) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("tokenrunway --mcp: {e}");
+                return Some(2);
+            }
+        };
+        let server = tokenrunway_core::agent::Server::new(opts, tokenrunway_core::agent::Env::system());
+        tokenrunway_core::agent::serve(server, std::io::stdin().lock(), std::io::stdout());
+        return Some(0);
     }
     if let Some(bad) = rest.iter().find(|a| **a != "--json") {
         eprintln!("tokenrunway {cmd}: unknown option {bad}\n\n{}", cli::HELP);

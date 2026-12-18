@@ -30,6 +30,8 @@
     settings: null, openAdmin: new Set(), confirmRemove: null, renames: {},
     upd: { phase: 'idle' },
     // Settings → Rattleboard: what's on this computer, the fields, what's going on
+    // Settings → Agents: the agent apps, a preview waiting for Confirm, the last result
+    ag: { data: null, preview: null, busy: false, msg: null },
     rb: { detect: null, link: '', addr: '', key: '', localLink: '', manual: false, busy: '', error: '', note: '' },
     dirty: false,
   };
@@ -174,6 +176,7 @@
       for (const w of acc.windows) {
         const bits = [`${Math.round(w.pct)}% used`];
         if (w.abs) bits.push(w.abs);
+        if (w.absUsd) bits.push(`${w.absUsd} estimated`);
         if (w.resetsAt) bits.push(`resets ${C.when(w.resetsAt)}`);
         if (w.status === 'crit' || w.status === 'warn') bits.push(w.forecast);
         lines.push(`  ${w.label}: ${bits.join(', ')}`);
@@ -278,6 +281,7 @@
       + `<div class="win-h"><span class="wl">${esc(w.label)}</span>${w.abs ? `<span class="wa">${esc(w.abs)}</span>` : ''}`
       + (w.cycleSpend != null ? `<span class="wa cyc"${tipAttrs('This cycle', C.money(w.cycleSpend), 'API-equivalent, from your agent\'s logs since the last reset')}>${cycleMoney(w.cycleSpend)} this cycle</span>` : '')
       + `<span class="wp">${Math.round(w.pct)}%</span></div>`
+      + (w.absUsd ? `<div class="win-usd"${tipAttrs('Approximate dollars', w.absUsd, `At ${S.app?.settings?.creditsPerUsd || 25} credits per $1. Change it in Settings → Spend goals.`)}>${esc(w.absUsd)} <span>estimated</span></div>` : '')
       + ubar(w)
       + `<div class="win-f">${reset}${chip}</div>`
       + (banner ? requestBanner(acc, w) : '')
@@ -794,7 +798,8 @@
       + `<div class="srow"><span class="t"><b>Daily</b><span>API-equivalent, from your agents' logs. 0 is off.</span></span><span class="unit pre">$</span>${numField('budgetDaily', st.budgetDaily || 0, 'Daily spend goal in dollars', 0, 100000, '')}</div>`
       + `<div class="srow"><span class="t"><b>Monthly</b></span><span class="unit pre">$</span>${numField('budgetMonthly', st.budgetMonthly || 0, 'Monthly spend goal in dollars', 0, 1000000, '')}</div>`
       + `<div class="srow"><span class="t"><b>Notify at 80% and 100%</b></span>${sw('notifyBudget', st.notifyBudget, 'Notify when a spend goal is close or reached')}</div>`
-      + `<div class="srow"><span class="t"><b>ChatGPT credits per $1</b><span>Shows credit limits in dollars. An estimate: OpenAI publishes no price, and 25 matches its API rates.</span></span>${numField('creditsPerUsd', st.creditsPerUsd || 25, 'ChatGPT credits per dollar', 1, 1000, 'cr')}</div></div></div>`
+      + `<div class="srow"><span class="t"><b>ChatGPT credits per $1</b><span>Shows credit limits in dollars. An estimate: OpenAI publishes no price, and 25 matches its API rates.</span></span>${numField('creditsPerUsd', st.creditsPerUsd || 25, 'ChatGPT credits per dollar', 1, 1000, 'cr')}</div>`
+      + `<div class="srow"><span class="t"><b>Credit limits show</b></span>${seg('Credit limits show', 'creditsShow', [['both', 'Both'], ['credits', 'Credits'], ['dollars', '$']], st.creditsShow || 'both')}</div></div></div>`
       + '<div class="group"><span class="caps">Notifications</span><div class="box">'
       + (paused ? `<div class="srow"><span class="t"><b>Paused</b><span>${st.pausedUntil > 8e15 ? 'Until you resume' : 'Until ' + esc(C.when(st.pausedUntil))}</span></span><button class="btn s24" data-act="resume" data-k="resume">Resume</button></div>` : '')
       + `<div class="srow"><span class="t"><b>Thresholds</b><span>When a window passes the warning or critical level</span></span>${sw('notifyThresholds', st.notifyThresholds, 'Notify at thresholds')}</div>`
@@ -808,6 +813,7 @@
       + `<div class="srow"><span class="t"><b>Try it</b><span>Shows a test notification</span></span><button class="btn s24" data-act="test-notification" data-k="test-notification">Send a test</button></div>`
       + `<div class="srow"><span class="t"><b>Weekly recap</b><span>Mondays: last week's spend, top project and biggest session</span></span><button class="switch" role="switch" aria-checked="${st.insights?.weeklyRecap !== false}" aria-label="Weekly recap on Mondays" data-act="toggle-recap" data-k="sw-recap"></button></div>`
       + `<div class="srow"><span class="t"><b>Offer Request more at</b></span>${numField('requestAt', st.requestAt, 'Offer request more at percent used', 1, 100, '%')}</div></div></div>`
+      + agGroup(st)
       + rbGroup()
       + '<div class="group"><span class="caps">Request messages</span><div class="box">'
       + `<div class="srow"><span class="t"><b>Your name</b><span>Signed under request messages</span></span><input class="field" style="width:130px" value="${esc(st.myName || '')}" placeholder="Sam" aria-label="Your name" data-k="myName" data-text="myName" spellcheck="false"></div></div></div>`
@@ -886,6 +892,63 @@
         + `<div class="srow"><span class="t"><span>Removes the card from the board and the key from your keychain</span></span><button class="btn s24 danger" data-act="rb-disconnect" data-k="rb-disconnect" ${dis}>${busy('disconnect', 'Disconnect', 'Disconnecting…')}</button></div>`;
     }
     return `<div class="group"><span class="caps">Rattleboard</span><div class="box">${rows}</div></div>`;
+  }
+  // Settings → Agents: connects agent apps to `tokenrunway --mcp` (src-tauri/src/agents). Every
+  // change is previewed and needs Confirm; each edited file is backed up next to it first.
+  function agGroup(st) {
+    const A = S.ag;
+    const pause = st.agentPauseLeft ?? 10;
+    let rows = `<div class="srow"><span class="t"><b>Pause agents at</b><span>${pause > 0 ? 'Connected agents stop when a limit that resets gets this low, and carry on after the reset' : 'Off: agents can check, but never pause'}</span></span>${numField('agentPauseLeft', pause, 'Pause agents at percent left; 0 is off', 0, 90, '% left')}</div>`;
+    if (!A.data) return `<div class="group"><span class="caps">Agents</span><div class="box">${rows}<div class="srow rb-note"><p class="hint">Looking for agent apps…</p></div></div></div>`;
+    const busy = A.busy || !!A.preview;
+    const shown = A.data.harnesses.filter((h) => h.installed || h.connected);
+    const missing = A.data.harnesses.filter((h) => !h.installed && !h.connected);
+    if (A.data.warning) rows += `<div class="srow rb-note"><p class="err">${esc(A.data.warning)}</p></div>`;
+    if (A.preview) {
+      const p = A.preview;
+      const act = { create: 'New file', edit: 'Edit', delete: 'Remove' };
+      rows += `<div class="srow stack"><span class="t"><b>Review: this ${p.connect ? 'connects' : 'disconnects'} ${esc(p.name)}</b><span>Files you already have are backed up next to them first. Nothing else in them changes.</span></span>`
+        + p.files.map((f) => `<div class="ag-file"><span><b>${act[f.action] || esc(f.action)}</b> <span class="ag-path">${esc(f.path)}</span></span>`
+          + `<div class="ag-diff">${f.diff.map((l) => `<div class="${l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : ''}">${esc(l)}</div>`).join('') || '<div>(empty)</div>'}</div></div>`).join('')
+        + `<div class="ag-btns"><button class="btn s24" data-act="ag-cancel" data-k="ag-cancel"${A.busy ? ' disabled' : ''}>Cancel</button><button class="btn s24 accent" data-act="ag-confirm" data-k="ag-confirm"${A.busy ? ' disabled' : ''}>Confirm</button></div></div>`;
+    }
+    for (const h of shown) {
+      const msg = A.msg && A.msg.id === h.id ? `<p class="${A.msg.ok ? 'hint' : 'err'}">${esc(A.msg.text)}</p>` : '';
+      rows += `<div class="srow"><span class="t"><b>${esc(h.name)}</b><span>${h.connected ? `Connected · pauses for ${esc(h.watches)} limits${h.skill ? ' · skill installed' : ''}` : `Not connected · would watch ${esc(h.watches)} limits`}</span>${msg}</span>`
+        + `<button class="btn s24${h.connected ? '' : ' accent'}" data-act="${h.connected ? 'ag-disconnect' : 'ag-connect'}" data-id="${esc(h.id)}" data-k="ag-${esc(h.id)}"${busy ? ' disabled' : ''}>${h.connected ? 'Disconnect' : 'Connect'}</button></div>`;
+    }
+    if (!shown.length) rows += '<div class="srow rb-note"><p class="hint">No agent apps found on this computer.</p></div>';
+    if (A.msg && !A.msg.id) rows += `<div class="srow rb-note"><p class="err">${esc(A.msg.text)}</p></div>`;
+    rows += `<div class="srow rb-note"><p class="hint">Agents start <span class="ag-path">${esc(A.data.exe)} --mcp</span> and only read your allowances: no logins or keys.${missing.length ? ` Not found: ${missing.map((h) => esc(h.name)).join(', ')}.` : ''}</p></div>`;
+    return `<div class="group"><span class="caps">Agents</span><div class="box">${rows}</div></div>`;
+  }
+  async function agLoad() {
+    try { S.ag.data = await invoke('agents_list'); } catch (e) { S.ag.msg = { id: '', ok: false, text: String(e) }; }
+    if (S.view === 'settings') softRender();
+  }
+  async function agAsk(id, connect) {
+    const A = S.ag;
+    const h = A.data.harnesses.find((x) => x.id === id);
+    A.msg = null; A.busy = true; render();
+    try {
+      const p = await invoke('agents_preview', { id, connect });
+      if (!p.files.length) A.msg = { id, ok: true, text: 'Nothing to change: it’s already set up that way.' };
+      else A.preview = { id, name: h.name, connect, files: p.files, token: p.token };
+    } catch (e) { A.msg = { id, ok: false, text: String(e) }; }
+    A.busy = false; render();
+  }
+  async function agConfirm() {
+    const A = S.ag, p = A.preview;
+    if (!p) return;
+    A.busy = true; render();
+    try {
+      A.data = await invoke('agents_apply', { id: p.id, connect: p.connect, token: p.token });
+      const h = A.data.harnesses.find((x) => x.id === p.id);
+      A.msg = { id: p.id, ok: true, text: p.connect ? `Done. ${h ? h.note : ''}` : `Disconnected. ${p.name} no longer checks Tokenrunway.` };
+      A.preview = null;
+      announce(A.msg.text);
+    } catch (e) { A.msg = { id: p.id, ok: false, text: String(e) }; }
+    A.busy = false; render();
   }
   async function rbDetect() {
     try { S.rb.detect = await invoke('rattleboard_detect'); } catch { S.rb.detect = null; }
@@ -991,6 +1054,7 @@
       S.settings = { ...(S.app?.settings || {}) };
       invoke('get_settings').then((s) => { S.settings = s; if (S.view === 'settings') softRender(); }).catch(() => {});
       S.rb.error = ''; S.rb.note = '';
+      S.ag.msg = null; S.ag.preview = null; agLoad();
       if ((S.app?.settings?.rattleboard?.mode || 'off') === 'off') rbDetect();
     }
     if (view === 'update' && S.upd.phase !== 'available') checkUpdates();
@@ -1107,6 +1171,10 @@
         break;
       }
       case 'set': setSettings({ [t.dataset.name]: v }); render(); break;
+      case 'ag-connect': agAsk(t.dataset.id, true); break;
+      case 'ag-disconnect': agAsk(t.dataset.id, false); break;
+      case 'ag-cancel': S.ag.preview = null; render(); break;
+      case 'ag-confirm': agConfirm(); break;
       case 'toggle': setSettings({ [t.dataset.name]: t.getAttribute('aria-checked') !== 'true' }); render(); break;
       case 'resume': setSettings({ pausedUntil: 0 }); render(); break;
       case 'toggle-recap': {

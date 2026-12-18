@@ -4821,9 +4821,10 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenrunway"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
+ "dirs 6.0.0",
  "notify",
  "serde",
  "serde_json",
@@ -4838,13 +4839,14 @@ dependencies = [
  "tempfile",
  "tokenrunway-core",
  "tokio",
+ "toml_edit 0.25.17+spec-1.1.0",
  "url",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "tokenrunway-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -4987,6 +4989,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 

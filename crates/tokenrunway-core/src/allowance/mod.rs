@@ -23,7 +23,7 @@ pub mod secrets;
 pub mod snapshots;
 pub mod tips;
 
-use crate::forecast::{self, Thresholds, WindowInput};
+use crate::forecast::{self, CreditsShow, Thresholds, WindowInput};
 use crate::model::WindowReading;
 use crate::view::{AccountState, AccountView, Detected, WindowView};
 pub use accounts::{AccountRecord, Accounts};
@@ -397,7 +397,7 @@ pub fn account_view(
                     };
                     let mut w = forecast::window_view(&input, &history(&r.id), now, th);
                     if let Some(c) = r.credits {
-                        credits_in_usd(&mut w, c, th.credits_per_usd);
+                        credits_in_usd(&mut w, c, th.credits_per_usd, th.credits_show);
                     }
                     if stale {
                         // Forecasts are paused until a fresh reading (States.dc.html).
@@ -492,10 +492,11 @@ pub fn title_case(s: &str) -> String {
         .join(" ")
 }
 
-/// "$184", "$1,240", "$12.40"
-/// A credit window in dollars at `per_usd` credits per dollar: "5,247 / 10,000 credits" gains
-/// " · ~$210 / $400", and the dollars left count as an estimate for the menubar's *$ left*.
-pub fn credits_in_usd(w: &mut WindowView, c: Money, per_usd: f64) {
+/// A credit window in dollars at `per_usd` credits per dollar. `show` picks what the card says:
+/// both ("5,247 / 10,000 credits", with "~$210 of $400" in `abs_usd` on a line of its own), the
+/// credits only, or the dollars only (in `abs`). The dollars left always count as an estimate for
+/// the menubar's *$ left*.
+pub fn credits_in_usd(w: &mut WindowView, c: Money, per_usd: f64, show: CreditsShow) {
     if !(per_usd.is_finite() && per_usd > 0.0) {
         return;
     }
@@ -505,16 +506,18 @@ pub fn credits_in_usd(w: &mut WindowView, c: Money, per_usd: f64) {
             let limit = limit / per_usd;
             w.left_usd = Some((limit - used).max(0.0));
             w.left_estimate = true;
-            format!("~{} / {}", usd(used), usd(limit))
+            format!("~{} of {}", usd(used), usd(limit))
         }
         None => format!("~{}", usd(used)),
     };
-    w.abs = Some(match w.abs.take() {
-        Some(a) => format!("{a} · {dollars}"),
-        None => dollars,
-    });
+    match show {
+        CreditsShow::Both => w.abs_usd = Some(dollars),
+        CreditsShow::Credits => {}
+        CreditsShow::Dollars => w.abs = Some(dollars),
+    }
 }
 
+/// "$184", "$1,240", "$12.40"
 pub fn usd(v: f64) -> String {
     if v.abs() >= 100.0 {
         let n = v.round() as i64;
@@ -615,18 +618,25 @@ mod tests {
     #[test]
     fn credit_windows_in_dollars() {
         let base = WindowView { abs: Some("5,247 / 10,000 credits".into()), ..Default::default() };
+        let c = Money { used: 5246.5, limit: Some(10_000.0) };
         let mut w = base.clone();
-        credits_in_usd(&mut w, Money { used: 5246.5, limit: Some(10_000.0) }, 25.0);
-        assert_eq!(w.abs.as_deref(), Some("5,247 / 10,000 credits · ~$210 / $400"));
+        credits_in_usd(&mut w, c, 25.0, CreditsShow::Both);
+        assert_eq!((w.abs.as_deref(), w.abs_usd.as_deref()), (Some("5,247 / 10,000 credits"), Some("~$210 of $400")));
         assert_eq!((w.left_usd.map(|d| d.round()), w.left_estimate), (Some(190.0), true));
+        let mut w = base.clone();
+        credits_in_usd(&mut w, c, 25.0, CreditsShow::Dollars);
+        assert_eq!((w.abs.as_deref(), w.abs_usd.as_deref()), (Some("~$210 of $400"), None));
+        let mut w = base.clone();
+        credits_in_usd(&mut w, c, 25.0, CreditsShow::Credits);
+        assert_eq!((w.abs.as_deref(), w.abs_usd.as_deref(), w.left_estimate), (Some("5,247 / 10,000 credits"), None, true));
         // A user's own rate, and no cap.
         let mut w = base.clone();
-        credits_in_usd(&mut w, Money { used: 500.0, limit: None }, 50.0);
-        assert_eq!((w.abs.as_deref(), w.left_usd), (Some("5,247 / 10,000 credits · ~$10"), None));
+        credits_in_usd(&mut w, Money { used: 500.0, limit: None }, 50.0, CreditsShow::Both);
+        assert_eq!((w.abs_usd.as_deref(), w.left_usd), (Some("~$10"), None));
         // A broken rate leaves the window alone.
         let mut w = base.clone();
-        credits_in_usd(&mut w, Money { used: 500.0, limit: Some(1000.0) }, 0.0);
-        assert_eq!(w.abs, base.abs);
+        credits_in_usd(&mut w, c, 0.0, CreditsShow::Both);
+        assert_eq!((w.abs, w.abs_usd), (base.abs, None));
         assert_eq!(crate::view::Settings { credits_per_usd: -1.0, ..Default::default() }.credits_per_usd(), 25.0);
     }
 

@@ -214,6 +214,8 @@ pub struct WindowView {
     /// as an estimate from this cycle's work (`left_estimate`)
     pub left_usd: Option<f64>,
     pub left_estimate: bool,
+    /// A credit window's dollars ("~$210 of $400"), shown on a line under `abs`
+    pub abs_usd: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -277,6 +279,11 @@ pub struct Settings {
     /// ChatGPT credits per US dollar, for showing credit limits in dollars (an estimate; OpenAI
     /// publishes no price per credit). 0 or less means the default.
     pub credits_per_usd: f64,
+    /// "both" | "credits" | "dollars": what a credit window's card shows
+    pub credits_show: crate::forecast::CreditsShow,
+    /// Connected agents pause until the reset when a window that resets has this % left or less
+    /// (agent.rs); 0 never pauses
+    pub agent_pause_left: f64,
 }
 
 impl Settings {
@@ -369,6 +376,8 @@ impl Default for Settings {
             rattleboard: RattleboardSettings::default(),
             insights: InsightSettings::default(),
             credits_per_usd: crate::forecast::DEFAULT_CREDITS_PER_USD,
+            credits_show: crate::forecast::CreditsShow::Both,
+            agent_pause_left: crate::agent::DEFAULT_PAUSE_LEFT,
         }
     }
 }
