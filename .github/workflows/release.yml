@@ -152,7 +152,8 @@ jobs:
             **Linux (x86_64):** install the `_amd64.deb` (Debian, Ubuntu 22.04+) or run the `_amd64.AppImage` (`chmod +x` first). The tray needs libayatana-appindicator (and on GNOME the AppIndicator extension); logins need a Secret Service keyring such as GNOME Keyring or KWallet.
             **Linux (arm64):** the `_arm64.deb` or the `_aarch64.AppImage`.
           releaseDraft: false
-          prerelease: false
+          # Until "Mark as latest" has every file: links to releases/latest keep working meanwhile.
+          prerelease: true
 
       - name: Upload installers as artifacts
         if: github.ref_type != 'tag'
@@ -210,3 +211,16 @@ jobs:
           print(json.dumps(sorted(platforms)))
           PY
           gh release upload "$TAG" latest.json -R "$GITHUB_REPOSITORY" --clobber
+
+  # Copies of the downloads under names that never change (for releases/latest/download/…
+  # links), then the release stops being a pre-release and becomes the latest.
+  latest:
+    name: Mark as latest
+    needs: updater
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/publish-latest.sh "$GITHUB_REF_NAME"
