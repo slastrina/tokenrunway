@@ -11,6 +11,8 @@
 //! Messages and parts change after they're written (a tool part goes pending → running →
 //! completed), so a changed session is re-read whole and its turns' signals replace the stored
 //! ones rather than adding to them.
+//!
+//! Kilo is built on opencode and keeps the same tables in its own `kilo.db`, so it's read here too.
 
 use super::{Batch, Event, Tokens};
 use crate::model::Harness;
@@ -19,13 +21,27 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Which of the two a source belongs to.
+#[derive(Debug, Clone, Copy)]
+pub struct App {
+    pub harness: Harness,
+    /// Its database, in its data directory
+    pub db: &'static str,
+    /// The source id its cursors are kept under
+    pub source: &'static str,
+    prefix: &'static str,
+}
+
+pub const OPENCODE: App = App { harness: Harness::Opencode, db: "opencode.db", source: "opencode", prefix: "oc" };
+pub const KILO: App = App { harness: Harness::Kilo, db: "kilo.db", source: "kilo", prefix: "kilo" };
+
 /// Reads the sessions with anything updated at or after `since` (ms). Returns the batch and the
 /// newest `time_updated` seen.
-pub fn read_db(db: &Path, since: u64) -> Result<(Batch, u64), String> {
+pub fn read_db(app: App, db: &Path, since: u64) -> Result<(Batch, u64), String> {
     let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|e| format!("opencode.db: {e}"))?;
+        .map_err(|e| format!("{}: {e}", app.db))?;
     c.busy_timeout(std::time::Duration::from_secs(2)).ok();
-    let err = |e: rusqlite::Error| format!("opencode.db: {e}");
+    let err = |e: rusqlite::Error| format!("{}: {e}", app.db);
     let since = since as i64;
 
     // id → (parent, directory), small enough to hold whole
@@ -69,7 +85,7 @@ pub fn read_db(db: &Path, since: u64) -> Result<(Batch, u64), String> {
             .filter_map(|(id, d)| Some((id, serde_json::from_str(&d).ok()?)))
             .collect();
         let dir = sessions.get(&s).map(|x| x.1.clone()).unwrap_or_default();
-        build(&root(&sessions, &s), &dir, &msgs, &parts, &mut out);
+        build(app, &root(&sessions, &s), &dir, &msgs, &parts, &mut out);
     }
     Ok((out, newest.max(0) as u64))
 }
@@ -88,7 +104,7 @@ fn root(sessions: &HashMap<String, (Option<String>, String)>, id: &str) -> Strin
 
 /// The older layout: one session's directory under storage/message, with parts under
 /// storage/part/<message id>/.
-pub fn read_storage_session(session_dir: &Path, part_root: &Path) -> Batch {
+pub fn read_storage_session(app: App, session_dir: &Path, part_root: &Path) -> Batch {
     let mut msgs = Vec::new();
     let mut parts = Vec::new();
     for f in super::files_under(session_dir, &|n| n.ends_with(".json")) {
@@ -104,20 +120,20 @@ pub fn read_storage_session(session_dir: &Path, part_root: &Path) -> Batch {
     msgs.sort_by_key(|(_, v)| v["time"]["created"].as_i64().unwrap_or(0));
     let session = session_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut out = Batch { replace_turns: true, ..Default::default() };
-    build(&session, "", &msgs, &parts, &mut out);
+    build(app, &session, "", &msgs, &parts, &mut out);
     out
 }
 
 /// One session's messages and parts → events and turn signals.
-fn build(session: &str, dir: &str, msgs: &[(String, Value)], parts: &[(String, Value)], out: &mut Batch) {
+fn build(app: App, session: &str, dir: &str, msgs: &[(String, Value)], parts: &[(String, Value)], out: &mut Batch) {
     // message id → its turn (the user message it answers)
     let mut turn_of: HashMap<&str, String> = HashMap::new();
     for (id, m) in msgs {
         let t = match m["role"].as_str() {
-            Some("user") => format!("oc:{id}"),
+            Some("user") => format!("{}:{id}", app.prefix),
             _ => match m["parentID"].as_str() {
-                Some(p) => format!("oc:{p}"),
-                None => format!("oc:{session}:start"),
+                Some(p) => format!("{}:{p}", app.prefix),
+                None => format!("{}:{session}:start", app.prefix),
             },
         };
         out.turn(&t);
@@ -166,9 +182,9 @@ fn build(session: &str, dir: &str, msgs: &[(String, Value)], parts: &[(String, V
         }
         let cwd = m["path"]["cwd"].as_str().filter(|s| !s.is_empty()).unwrap_or(dir);
         out.events.push(Event {
-            key: format!("oc:{id}"),
+            key: format!("{}:{id}", app.prefix),
             ts: m["time"]["created"].as_i64().unwrap_or(0),
-            harness: Harness::Opencode,
+            harness: app.harness,
             model: m["modelID"].as_str().unwrap_or("unknown").to_string(),
             session_id: session.to_string(),
             turn_id: turn_of.get(id.as_str()).cloned(),

@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("Tokenrunway/", env!("CARGO_PKG_VERSION"), " (+https://www.iokig.com/tokenrunway)");
@@ -355,6 +356,18 @@ pub fn account_view(
     th: &Thresholds,
     now: i64,
 ) -> AccountView {
+    account_view_learned(acct, live, history, &|_| None, th, now)
+}
+
+/// `account_view`, forecasting with what past weeks of each window looked like, where that's known.
+pub fn account_view_learned(
+    acct: &AccountRecord,
+    live: &Live,
+    history: &dyn Fn(&str) -> Vec<WindowReading>,
+    profile: &dyn Fn(&str) -> Option<Arc<forecast::Profile>>,
+    th: &Thresholds,
+    now: i64,
+) -> AccountView {
     let problem_of = |e: &ProviderError| e.problem(&acct.provider);
     let quiet = matches!(live.error, Some(ProviderError::RateLimited(_)))
         && live.last.is_some()
@@ -395,7 +408,7 @@ pub fn account_view(
                         length_ms: r.length_ms,
                         money: r.money,
                     };
-                    let mut w = forecast::window_view(&input, &history(&r.id), now, th);
+                    let mut w = forecast::window_view_learned(&input, &history(&r.id), profile(&r.id).as_deref(), now, th, &chrono::Local);
                     if let Some(c) = r.credits {
                         credits_in_usd(&mut w, c, th.credits_per_usd, th.credits_show);
                     }
@@ -403,6 +416,7 @@ pub fn account_view(
                         // Forecasts are paused until a fresh reading (States.dc.html).
                         w.proj = None;
                         w.out_at = None;
+                        w.cone = None;
                     }
                     w
                 })
@@ -428,6 +442,7 @@ pub fn account_view(
         note: live.last.as_ref().and_then(|f| f.note.clone()),
         method: acct.method.clone(),
         windows,
+        pool: None,
     }
 }
 

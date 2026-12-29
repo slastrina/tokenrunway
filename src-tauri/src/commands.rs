@@ -20,16 +20,23 @@ pub fn get_state(app: AppHandle) -> AppView {
     app_view(&app)
 }
 
+/// Settings → Prices → Show API-equivalent cost.
+fn cost_shown(app: &AppHandle) -> bool {
+    app.state::<AppState>().settings.lock().unwrap().show_api_cost
+}
+
 #[tauri::command]
 pub async fn get_stats(app: AppHandle, period: String) -> StatsView {
     let Some(s) = activity::stats(&app) else { return StatsView { period, ..Default::default() } };
-    tauri::async_runtime::spawn_blocking(move || s.stats(&period, now_ms())).await.unwrap_or_default()
+    let f = Filter { by_tokens: !cost_shown(&app), ..Default::default() };
+    tauri::async_runtime::spawn_blocking(move || s.stats_filtered(&period, &f, now_ms())).await.unwrap_or_default()
 }
 
 #[tauri::command]
 pub async fn get_harness(app: AppHandle, period: String) -> HarnessView {
     let Some(s) = activity::stats(&app) else { return HarnessView { period, ..Default::default() } };
-    tauri::async_runtime::spawn_blocking(move || s.harness(&period, now_ms())).await.unwrap_or_default()
+    let by_tokens = !cost_shown(&app);
+    tauri::async_runtime::spawn_blocking(move || s.harness_by(&period, by_tokens, now_ms())).await.unwrap_or_default()
 }
 
 /// The subscription accounts whose work the local logs show (insights.rs: subscription value).
@@ -60,6 +67,105 @@ pub async fn get_session(app: AppHandle, harness: String, session_id: String) ->
     tauri::async_runtime::spawn_blocking(move || s.session(&harness, &session_id)).await.ok().flatten()
 }
 
+/// What the dashboard is narrowed to, and what to say about it when that's an account.
+fn filter_for(
+    app: &AppHandle,
+    period: &str,
+    account: Option<&str>,
+    project: Option<String>,
+    model: Option<String>,
+    now: i64,
+) -> (Filter, Option<String>) {
+    // An account's activity is its own agent's (a Claude login: Claude Code). The only account
+    // for a CLI gets all of it, as before; with several, each gets the sessions made under the
+    // logins it has read (calls from before Tokenrunway noted the login can't be told apart).
+    let (harnesses, logins, scope) = match account.and_then(|id| record(app, id).ok()) {
+        Some(rec) => {
+            let hs: Vec<String> = insights::subscription_harnesses(if rec.method == "cli" { &rec.provider } else { "" })
+                .iter()
+                .map(|h| h.to_string())
+                .collect();
+            let names = hs.iter().map(|h| tokenrunway_core::stats::harness_name(h)).collect::<Vec<_>>().join(" + ");
+            let shared = !app.state::<AppState>().accounts.lock().unwrap().peers(&rec.id).is_empty();
+            let first = || activity::stats(app).and_then(|s| s.first_for_logins(&hs, &rec.logins));
+            use chrono::TimeZone;
+            let day = |t: i64| chrono::Local.timestamp_millis_opt(t).single().map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
+            let (logins, scope) = match (hs.is_empty(), shared) {
+                (true, _) => (None, "No agent logs for this account".to_string()),
+                (false, false) => (None, names.clone()),
+                (false, true) => {
+                    let scope = match first() {
+                        Some(t) if t > period_start(period, now) => format!("{names} · since {}", day(t)),
+                        Some(_) => format!("{names} · this login"),
+                        None => "No sessions from this login yet".to_string(),
+                    };
+                    (Some(rec.logins.clone()), scope)
+                }
+            };
+            (Some(hs), logins, Some(scope))
+        }
+        None => (None, None, None),
+    };
+    let by_tokens = !app.state::<AppState>().settings.lock().unwrap().show_api_cost;
+    (Filter { project, model, harnesses, logins, by_tokens }, scope)
+}
+
+/// The dashboard's Export: writes what it's showing to Downloads and shows the file. `what`:
+/// "sessions" | "days" | "json" (export.rs). Returns the file's name.
+#[tauri::command]
+pub async fn export_data(
+    app: AppHandle,
+    what: String,
+    period: String,
+    account: Option<String>,
+    project: Option<String>,
+    model: Option<String>,
+) -> Result<String, String> {
+    let now = now_ms();
+    let (filter, _) = filter_for(&app, &period, account.as_deref(), project, model, now);
+    let s = activity::stats(&app).ok_or("There's no activity to export yet.")?;
+    let ext = if what == "json" { "json" } else { "csv" };
+    let kind = if what == "json" { String::new() } else { format!("-{what}") };
+    let dir = app.path().download_dir().map_err(|e| format!("Couldn't find the Downloads folder: {e}"))?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+    let path = dir.join(format!("tokenrunway{kind}-{period}-{stamp}.{ext}"));
+    let to = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = s.export(&what, &period, &filter, now)?;
+        std::fs::write(&to, text).map_err(|e| format!("Couldn't write {}: {e}", to.display()))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // The file is there either way.
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+/// Settings → Agents → Keep going: agents may go past the pause point for `minutes` (0: no more).
+#[tauri::command]
+pub fn agents_override(app: AppHandle, minutes: u32) -> Result<(), String> {
+    tokenrunway_core::agent::set_override(&app.state::<AppState>().data_dir, minutes, now_ms())?;
+    broadcast(&app);
+    Ok(())
+}
+
+/// "Will it fit?": a project and kind of work against what's left (fit.rs).
+#[tauri::command]
+pub async fn will_it_fit(app: AppHandle, project: Option<String>, kind: Option<String>) -> Result<tokenrunway_core::fit::Fit, String> {
+    use tokenrunway_core::fit;
+    let s = activity::stats(&app).ok_or("Still reading your agents' logs. Try again in a moment.")?;
+    let now = now_ms();
+    let status = tokenrunway_core::cli::StatusFile::from_view(&app_view(&app), now);
+    let q = fit::FitQuery { project, kind };
+    tauri::async_runtime::spawn_blocking(move || {
+        // Only the plans the sessions' own agents run on can be weighed against them.
+        let known: Vec<String> = ["anthropic", "openai", "gemini"].map(String::from).to_vec();
+        fit::estimate(&s.similar(&[], &q, now), Some(&status), &known, now)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// `project` / `model` (a display name, "Opus 5.5") narrow the activity parts to that one.
 #[tauri::command]
 pub async fn get_dashboard(
@@ -71,37 +177,7 @@ pub async fn get_dashboard(
     model: Option<String>,
 ) -> DashboardView {
     let now = now_ms();
-    // An account's activity is its own agent's (a Claude login: Claude Code). The only account
-    // for a CLI gets all of it, as before; with several, each gets the sessions made under the
-    // logins it has read (calls from before Tokenrunway noted the login can't be told apart).
-    let (harnesses, logins, scope) = match account.as_deref().and_then(|id| record(&app, id).ok()) {
-        Some(rec) => {
-            let hs: Vec<String> = insights::subscription_harnesses(if rec.method == "cli" { &rec.provider } else { "" })
-                .iter()
-                .map(|h| h.to_string())
-                .collect();
-            let names = hs.iter().map(|h| tokenrunway_core::stats::harness_name(h)).collect::<Vec<_>>().join(" + ");
-            let shared = !app.state::<AppState>().accounts.lock().unwrap().peers(&rec.id).is_empty();
-            let first = || activity::stats(&app).and_then(|s| s.first_for_logins(&hs, &rec.logins));
-            use chrono::TimeZone;
-            let day = |t: i64| chrono::Local.timestamp_millis_opt(t).single().map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
-            let (logins, scope) = match (hs.is_empty(), shared) {
-                (true, _) => (None, "No agent logs for this account".to_string()),
-                (false, false) => (None, names.clone()),
-                (false, true) => {
-                    let scope = match first() {
-                        Some(t) if t > period_start(&period, now) => format!("{names} · since {}", day(t)),
-                        Some(_) => format!("{names} · this login"),
-                        None => "No sessions from this login yet".to_string(),
-                    };
-                    (Some(rec.logins.clone()), scope)
-                }
-            };
-            (Some(hs), logins, Some(scope))
-        }
-        None => (None, None, None),
-    };
-    let filter = Filter { project, model, harnesses, logins };
+    let (filter, scope) = filter_for(&app, &period, account.as_deref(), project, model, now);
     let mut d = match activity::stats(&app) {
         Some(s) => {
             let (p, g) = (period.clone(), group.clone());
@@ -159,10 +235,11 @@ pub async fn get_dashboard(
             .filter(|r| r.resets_at.is_some_and(|x| (x - reset).abs() < 120_000))
             .map(|r| (r.at, r.used * 100.0))
             .collect();
-        // The cone: ±20% of the runway left, until the hour-of-week profile can give a real spread.
-        let cone = w.out_at.map(|o| {
+        // How much past weeks differ, once there's enough history; ±20% of the runway left until then.
+        let cone = w.cone.or_else(|| {
+            let o = w.out_at?;
             let m = (o - now).max(0) / 5;
-            (o - m, (o + m).min(reset))
+            Some((o - m, (o + m).min(reset)))
         });
         Some(Burndown { title: format!("{} · {}", a.name, w.label), start, reset, points, out_at: w.out_at, cone })
     });
@@ -562,6 +639,15 @@ pub fn merge(s: &Settings, patch: &serde_json::Value) -> Result<Settings, String
     let mut out: Settings = serde_json::from_value(v).map_err(|e| format!("Invalid settings: {e}"))?;
     out.warn_at = out.warn_at.clamp(1.0, 100.0);
     out.crit_at = out.crit_at.clamp(out.warn_at, 100.0);
+    if let Some((m, _)) = out.user_prices.iter().find(|(m, p)| m.trim().is_empty() || !p.valid()) {
+        return Err(format!(
+            "The price for {} isn't usable: enter dollars per million tokens, zero or more.",
+            if m.trim().is_empty() { "that model" } else { m }
+        ));
+    }
+    if !out.quiet_hours.valid() {
+        return Err("Quiet hours need a start and end time, like 22:00 and 08:00.".into());
+    }
     out.insights.plan_prices.retain(|_, p| p.is_finite() && *p >= 0.0);
     if !matches!(out.rattleboard.alerts.as_str(), "off" | "alerts" | "warnings" | "all") {
         return Err(format!("Unknown alert level {}", out.rattleboard.alerts));
@@ -594,6 +680,9 @@ pub fn set_settings(app: AppHandle, patch: serde_json::Value) -> Result<Settings
     }
     if before.paused_until != after.paused_until {
         crate::tray::refresh_menu(&app);
+    }
+    if before.user_prices != after.user_prices || before.use_reported_cost != after.use_reported_cost {
+        crate::prices::user_changed(&app, &after);
     }
     if before.fetch_prices != after.fetch_prices {
         crate::prices::setting_changed(&app, after.fetch_prices);
@@ -685,6 +774,14 @@ mod tests {
         assert_eq!(out.crit_at, 90.0);
         assert!(merge(&s, &serde_json::json!({"warnAt": "x"})).is_err());
         assert!(merge(&s, &serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn quiet_hours_patch() {
+        let s = Settings::default();
+        let on = merge(&s, &serde_json::json!({ "quietHours": { "on": true, "from": "21:30", "to": "07:00" } })).unwrap();
+        assert!(on.quiet_hours.on && on.quiet_hours.covers(22 * 60));
+        assert!(merge(&s, &serde_json::json!({ "quietHours": { "on": true, "from": "", "to": "07:00" } })).is_err());
     }
 
     #[test]

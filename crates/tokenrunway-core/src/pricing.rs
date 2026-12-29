@@ -10,10 +10,13 @@
 //! "anthropic/claude-opus-4.5"), so `normalise` folds them to one key before the lookup. Lookups
 //! are exact after that: a prefix match would price a new "claude-opus-4-9" as Opus 4, which is
 //! worse than admitting we don't know it.
+//!
+//! Over both tables sit the user's own prices (`set_user`), for models no list has and for
+//! discounts. A model with no price anywhere falls back to the cost its harness reported.
 
 use crate::ingest::Tokens;
-use serde::Deserialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -140,10 +143,61 @@ fn set_active(a: Active) {
     *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(a));
 }
 
-/// Changes whenever the table in use does (a new bundled table, or a fetched one), so the store
-/// knows to re-price what it already has.
+/// A price the user set for a model (Settings → Prices), USD per million tokens. Cache prices left
+/// out follow the usual ratios to `input` (`cost`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserPrice {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+impl UserPrice {
+    pub fn valid(&self) -> bool {
+        [Some(self.input), Some(self.output), self.cache_read, self.cache_write].into_iter().flatten().all(|v| v.is_finite() && v >= 0.0)
+    }
+}
+
+/// The user's layer over the table: kept apart from it, so the daily fetch can't drop it.
+#[derive(Default)]
+struct User {
+    /// By normalised model id
+    prices: HashMap<String, UserPrice>,
+    no_reported: bool,
+    /// "" when nothing differs from the defaults
+    version: String,
+}
+
+static USER: RwLock<Option<Arc<User>>> = RwLock::new(None);
+
+fn user() -> Option<Arc<User>> {
+    USER.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Puts the user's prices (by model id, in any spelling) in use over the table, and says whether a
+/// model without a price counts at the cost its harness reported.
+pub fn set_user(prices: &BTreeMap<String, UserPrice>, use_reported: bool) {
+    let prices: BTreeMap<String, UserPrice> =
+        prices.iter().filter(|(m, p)| !m.trim().is_empty() && p.valid()).map(|(m, p)| (normalise(m), *p)).collect();
+    let version = if prices.is_empty() && use_reported {
+        String::new()
+    } else {
+        fnv(&[&serde_json::to_string(&prices).unwrap_or_default(), if use_reported { "reported" } else { "" }])
+    };
+    let u = User { prices: prices.into_iter().collect(), no_reported: !use_reported, version };
+    *USER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(u));
+}
+
+/// Bumped when the way stored costs are worked out changes, so they're worked out again.
+const RULES: &str = "2";
+
+/// Changes whenever a stored cost might (a new bundled table, a fetched one, the user's prices),
+/// so the store knows to re-price what it already has.
 pub fn version() -> String {
-    active().version.clone()
+    let u = user().map(|u| u.version.clone()).unwrap_or_default();
+    format!("{}-{RULES}{}{u}", active().version, if u.is_empty() { "" } else { "-" })
 }
 
 /// Puts a fetched table (pricing.json's text) in use over the bundled one. On an error the
@@ -178,7 +232,7 @@ pub async fn fetch(c: &reqwest::Client) -> Result<String, String> {
 }
 
 /// The last good fetched table, kept in the data folder so an offline start has it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cached {
     /// When it was fetched (ms)
@@ -254,7 +308,7 @@ fn strip_date(s: &str) -> &str {
     s
 }
 
-/// The price for a model id, or None if the table doesn't know it.
+/// The price for a model id (the user's own first), or None if nothing knows it.
 pub fn lookup(model: &str) -> Option<Price> {
     if is_local(model) {
         return None;
@@ -262,7 +316,24 @@ pub fn lookup(model: &str) -> Option<Price> {
     let a = active();
     let t = &a.table;
     let key = normalise(model);
-    t.models.get(&key).or_else(|| t.aliases.get(&key).and_then(|k| t.models.get(k))).cloned()
+    let listed = t.models.get(&key).or_else(|| t.aliases.get(&key).and_then(|k| t.models.get(k)));
+    let Some(u) = user().and_then(|u| u.prices.get(&key).copied()) else { return listed.cloned() };
+    Some(Price {
+        // Its name stays the one it had without a price, so charts and filters don't change.
+        name: listed.map(|p| p.name.clone()).unwrap_or_else(|| short_id(model)),
+        input: u.input,
+        output: u.output,
+        cache_read: u.cache_read,
+        cache_write_5m: u.cache_write,
+        cache_write_1h: u.cache_write,
+        fast: listed.and_then(|p| p.fast),
+        long_context: None,
+    })
+}
+
+/// The id as the harness wrote it, without a provider path.
+fn short_id(model: &str) -> String {
+    model.rsplit('/').next().unwrap_or(model).trim().to_string()
 }
 
 /// A model run locally (LM Studio): free, and never matched to a cloud model's price, even when
@@ -286,7 +357,20 @@ pub fn is_cloud(model: &str) -> bool {
 /// "Opus 5.5" for "claude-opus-5-5-20260101"; for models the table doesn't know, the id as the
 /// harness wrote it, without a provider path ("lmstudio/Qwen3-30B" → "Qwen3-30B").
 pub fn display_name(model: &str) -> String {
-    lookup(model).map(|p| p.name).unwrap_or_else(|| model.rsplit('/').next().unwrap_or(model).trim().to_string())
+    lookup(model).map(|p| p.name).unwrap_or_else(|| short_id(model))
+}
+
+/// Whether a call of this model counts at the cost its harness reported, there being no price.
+pub fn uses_reported(model: &str) -> bool {
+    !is_local(model) && !user().is_some_and(|u| u.no_reported) && lookup(model).is_none()
+}
+
+/// `cost`, or what the harness said the call cost when nothing has a price for the model.
+pub fn cost_or_reported(model: &str, t: &Tokens, fast: bool, reported: Option<f64>) -> f64 {
+    match reported.filter(|r| r.is_finite() && *r > 0.0) {
+        Some(r) if uses_reported(model) => r,
+        _ => cost(model, t, fast),
+    }
 }
 
 /// API-equivalent USD for one call. Reasoning is already inside `output` and is billed as output.
@@ -388,8 +472,8 @@ mod tests {
         ] {
             assert_eq!(lookup(id).map(|p| p.name).as_deref(), Some(name), "{id}");
         }
-        let c = cost("gpt-5.6-terra", &toks(1_000_000, 100_000, 2_000_000, 0, 0), false);
-        assert!((c - (2.0 + 1.2 + 0.4)).abs() < 1e-9, "{c}");
+        let c = cost("gpt-5.6-terra", &toks(100_000, 10_000, 100_000, 0, 0), false);
+        assert!((c - (0.2 + 0.12 + 0.02)).abs() < 1e-9, "{c}");
         let long = cost("gpt-5.5", &toks(300_000, 0, 0, 0, 0), false);
         assert!((long - 3.0).abs() < 1e-9, "long-context tier above 272K: {long}");
     }
@@ -414,6 +498,40 @@ mod tests {
     fn bundled_table_is_valid() {
         let t = parse_remote(BUNDLED).unwrap();
         assert_eq!(t.schema, SCHEMA);
+        // A key that isn't in the shape `normalise` gives could never be found.
+        for id in t.models.keys().chain(t.aliases.keys()) {
+            assert_eq!(&normalise(id), id);
+        }
+        for (a, id) in &t.aliases {
+            assert!(t.models.contains_key(id) && !t.models.contains_key(a), "{a} -> {id}");
+        }
+    }
+
+    #[test]
+    fn current_models_of_every_provider() {
+        for (id, name) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("us.anthropic.claude-fable-5-2-v1:0", "Fable 5.2"),
+            ("anthropic/claude-sonnet-5.6", "Sonnet 5.6"),
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
+            ("google/gemini-3.1-pro", "Gemini 3.1 Pro"),
+            ("grok-4.20-0309-reasoning", "Grok 4.20"),
+            ("deepseek/deepseek-v4-flash", "DeepSeek V4.1 Flash"),
+            ("MiniMax-M4", "MiniMax M4"),
+            ("moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+            ("z-ai/glm-5.4", "GLM-5.4"),
+        ] {
+            assert_eq!(lookup(id).map(|p| p.name).as_deref(), Some(name), "{id}");
+        }
+        // Haiku 5.5 costs five times as much once the whole prompt passes 100k tokens.
+        let c = cost("claude-haiku-5-5", &toks(50_000, 0, 50_000, 0, 0), false);
+        assert!((c - 0.0055).abs() < 1e-9, "{c}");
+        let c = cost("claude-haiku-5-5", &toks(100_000, 100_000, 100_000, 100_000, 0), false);
+        assert!((c - (0.05 + 0.25 + 0.005 + 0.0625)).abs() < 1e-9, "{c}");
+        // Open models people run themselves stay unpriced.
+        for m in ["qwen/qwen3-coder-30b", "gpt-oss-120b", "qwen4-35b-a3b"] {
+            assert!(lookup(m).is_none(), "{m}");
+        }
     }
 
     #[test]
@@ -459,7 +577,31 @@ mod tests {
         assert!(use_remote("{}").is_err());
         use_remote(raw).unwrap();
         assert_eq!(lookup("swap-test-model").map(|p| p.name).as_deref(), Some("Swap Test"));
-        assert_eq!(version(), Active::with_remote(raw).unwrap().version);
+        assert!(version().starts_with(&Active::with_remote(raw).unwrap().version));
+        // The user's own price wins over the fetched one, and survives the next fetch.
+        let before = version();
+        let mine = |input| UserPrice { input, output: 9.0, ..Default::default() };
+        let mut user = BTreeMap::from([("vendor/Swap-Test-Model".to_string(), mine(5.0)), ("User-Test-Only".to_string(), mine(2.0))]);
+        user.insert("bad-user-test".into(), mine(-1.0));
+        set_user(&user, true);
+        assert_ne!(version(), before, "stored costs get priced again");
+        use_remote(raw).unwrap();
+        let p = lookup("swap-test-model").unwrap();
+        assert_eq!((p.input, p.output, p.name.as_str()), (5.0, 9.0, "Swap Test"));
+        assert_eq!(display_name("x/User-Test-Only"), "User-Test-Only");
+        assert!(lookup("bad-user-test").is_none());
+        let c = cost("user-test-only", &toks(1_000_000, 0, 1_000_000, 0, 0), false);
+        assert!((c - 2.2).abs() < 1e-9, "cache reads at the usual tenth: {c}");
+        // Without a price, the harness's own cost; with one, never.
+        let t = toks(1_000_000, 0, 0, 0, 0);
+        assert_eq!(cost_or_reported("no-price-test", &t, false, Some(0.7)), 0.7);
+        assert_eq!(cost_or_reported("no-price-test", &t, false, None), 0.0);
+        assert_eq!(cost_or_reported("user-test-only", &t, false, Some(0.7)), 2.0);
+        assert_eq!(cost_or_reported("lmstudio/x", &t, false, Some(0.7)), 0.0, "local models are free");
+        set_user(&user, false);
+        assert_eq!(cost_or_reported("no-price-test", &t, false, Some(0.7)), 0.0, "turned off");
+        set_user(&BTreeMap::new(), true);
+        assert_eq!(version(), before);
         use_bundled();
         assert!(lookup("swap-test-model").is_none());
     }

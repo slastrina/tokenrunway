@@ -186,3 +186,9 @@ tbody tr:hover td { background: var(--btn); }
 .mk.warn { background: var(--warn-bg); color: var(--warn-text); }
 .tr-h12 .st .when { min-width: 74px; }
 .tr-h12 .st .l2, .tr-h12 .st .tools { padding-left: 82px; }
+
+.no-cost .cost, .panel[hidden] { display: none; }
+.no-cost :is(th, td):has(+ .cost) { padding-right: 14px; }
+.no-cost #kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.no-cost .dr-k { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

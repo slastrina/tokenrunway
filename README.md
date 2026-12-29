@@ -78,7 +78,7 @@ message for your admin. Where available, account cards also link to quota, spend
 ### Local usage and spend
 
 **Stats**, **Harness**, and the dashboard automatically read local sessions from Claude Code,
-Codex, Antigravity, and opencode. For LM Studio, start its local server and send it a request so it has a
+Codex, Antigravity, opencode, Gemini CLI, Cline, Roo Code, and Kilo Code. For LM Studio, start its local server and send it a request so it has a
 server log to read. Use the app on the same computer and user account that ran the tool.
 Local stats appear independently of the allowance accounts under **Add account**.
 
@@ -97,10 +97,14 @@ stores usage only in retries or step records. These are machine-local sessions a
 · [ccusage field mappings](https://github.com/ccusage/ccusage/blob/main/rust/adapters/antigravity/src/parser/proto.rs)
 
 
+**Prices.** Costs use list prices, updated daily. In **Settings → Prices** you can set your own price
+for a model (one that has no list price, or a rate you negotiated), choose whether to use the cost an
+agent reports when there's no price, or hide API-equivalent cost and see tokens instead.
+
 ### What you can track
 
-- **Allowance runway.** See usage, reset countdowns, and projected exhaustion. Pin a window to the menu bar and set alerts for tight limits or unused allowance about to reset.
-- **Spending and activity.** Track daily and monthly spend goals, API-equivalent cost, models, projects, and what you worked on. Open a session to see its token breakdown and tool names. Compare harnesses and spot unusually expensive sessions.
+- **Allowance runway.** See usage, reset countdowns, and projected exhaustion. Pin a window to the menu bar and set alerts for tight limits or unused allowance about to reset, with quiet hours for the night. See which sessions share a plan, and check whether a task is likely to fit what's left.
+- **Spending and activity.** Track daily and monthly spend goals, API-equivalent cost, models, projects, and what you worked on. Open a session to see its token breakdown and tool names. Compare harnesses, spot unusually expensive sessions, and see where the month's spend is heading. Export sessions or daily totals as CSV or JSON from the dashboard.
 - **Sharing and automation.** Copy an allowance summary, send alerts to [Rattleboard](#rattleboard), or use the [command line](#command-line) to check allowance before running a script.
 
 ## Screenshots
@@ -138,6 +142,9 @@ $ tokenrunway statusline      # ▲ 1h 26m · Claude 5-hour 78% · $12.40 today
 $ tokenrunway today           # today's spend by harness, model and project
 $ tokenrunway status --json   # the same for scripts (also: today --json)
 $ tokenrunway guard           # exit 0 if every window is under 90%, 1 with the reason if not
+$ tokenrunway fit --kind build   # is a task like this likely to fit what's left?
+$ tokenrunway export --period 90d > sessions.csv   # also: --what days, --what json
+$ tokenrunway continue 1h     # let agents go past your pause point for an hour
 ```
 
 Homebrew also adds two shorter names for the same command, `runway` and `trw` (not `tr`, which
@@ -170,12 +177,21 @@ first; spend comes straight from your agents' logs. Set `NO_COLOR=1` to turn col
 ## Agents: pause at your limit
 
 Settings → **Agents** connects Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and opencode to
-Tokenrunway as an MCP server (`tokenrunway --mcp`), and installs a skill that tells the agent how to
-use it. The agent checks your allowance before and during long tasks. When a limit that resets
+Tokenrunway as an MCP server (`tokenrunway --mcp`). The agent checks your allowance before and during long tasks. When a limit that resets
 (5-hour, daily, weekly, monthly) gets down to your pause point (**Pause agents at**, 10% left by
 default), the agent finishes what it's editing, tells you, waits for the reset, and then carries on
 by itself. Each agent watches its own plan: Claude Code watches Claude, Codex watches ChatGPT, and
 so on. You see every config change before it's made, and edited files are backed up first.
+
+Two switches per agent go further, and both are off until you turn them on:
+
+- **Skill** installs a short guide that teaches the agent when to check and how to pause.
+- **Hold tool calls** (Claude Code) refuses the agent's tool calls at the pause point, so it can't work
+  on past it. If Tokenrunway isn't running or its reading is old, nothing is held.
+
+Need an agent to finish anyway? **Keep going** in Settings → Agents, or `tokenrunway continue 1h`.
+
+Agents can also ask whether a big task is likely to fit what's left, judged from similar past sessions.
 
 ## Rattleboard
 

@@ -4,6 +4,32 @@ Each release's section becomes its GitHub release notes and the in-app "What's n
 `.github/workflows/release.yml`). Write for people using the app: what they can do now, in a
 sentence or two each.
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- **Set your own model prices.** Settings → Prices takes a price for any model, such as one with no list price or a rate you negotiated. It's used for past sessions too, and the daily price update doesn't change it. Stats now names every model it has no price for.
+- When a model has no price, Tokenrunway uses the cost the agent itself reported, and says so. You can turn that off.
+- Prefer tokens to dollars? Turn off **Show API-equivalent cost** in Settings → Prices.
+- **Will it fit?** The Stats tab, `tokenrunway fit` and your connected agents can estimate whether a task fits what's left, from what similar past sessions used.
+- **See who's sharing a plan.** When several sessions use the same plan at once, its card shows each one's share, the fastest first.
+- **Where your spend is heading**: month-end at your usual pace under the monthly goal, with the next 30 days and the year so far in Stats.
+- **Export** sessions or daily totals as CSV or JSON from the dashboard, or with `tokenrunway export`.
+- **Quiet hours** hold notifications overnight, and send what still applies in the morning (Settings → Notifications).
+- **Hold tool calls** (Settings → Agents, Claude Code): at your pause point, Claude Code's tool calls are refused, so it can't work on past it. **Keep going** or `tokenrunway continue 1h` lifts the pause for a while.
+- Reads local sessions from Gemini CLI, Cline, Roo Code and Kilo Code.
+- Prices for about 100 more models: the latest Claude, GPT and Gemini models, and Grok, DeepSeek, Kimi, GLM, MiniMax, Qwen and Mistral.
+
+### Changed
+
+- Weekly and monthly forecasts learn your routine. After two weeks they know your quiet nights and weekends, so a busy afternoon no longer looks like running out by Friday.
+- Connecting an agent no longer installs the skill with it. The skill has its own switch under each connected agent. Skills you already have stay.
+
+### Fixed
+
+- Opus 5.6, Haiku 5.5 and GPT-6.2 Sol no longer count as $0, and past sessions are priced again. Prices were checked against each provider's own list: Sonnet 5.5 cache reads cost half what was shown, GPT-5.6 Sol is back at its full price, and long GPT prompts use the higher long-context price.
+- `tokenrunway today` no longer re-prices your history with older built-in prices while the app is running.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

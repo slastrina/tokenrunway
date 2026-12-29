@@ -77,6 +77,21 @@ impl Snapshots {
         .unwrap_or(0)
     }
 
+    /// The cycles a window finished or is in since `since`, oldest first: (its reset, the most used
+    /// in it). Readings of one cycle can disagree about the reset by a few seconds.
+    pub fn cycles(&self, account_id: &str, window: &str, since: i64) -> Vec<(i64, f64)> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut st) = db.prepare_cached(
+            "SELECT MAX(resets_at), MAX(used) FROM snapshots WHERE account_id=?1 AND window=?2 AND ts>=?3 AND resets_at IS NOT NULL
+               GROUP BY (resets_at + 300000) / 600000 ORDER BY 1",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map(params![account_id, window, since], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
     /// When the first reading was kept, if any.
     pub fn first_at(&self) -> Option<i64> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());

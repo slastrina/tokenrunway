@@ -48,6 +48,10 @@ pub struct AppView {
     pub spend_today: Option<f64>,
     /// The same since the first of the month (the monthly budget goal)
     pub spend_month: Option<f64>,
+    /// Where spend is heading (live.rs); None until there's a week of history
+    pub spend_outlook: Option<SpendOutlook>,
+    /// Agents were told to keep going past the pause point until then (agent.rs)
+    pub agent_override_until: Option<i64>,
     /// Sessions spending much faster than usual right now (live.rs)
     pub hot: Vec<HotSession>,
     /// "Switch to save": where there's room when a window is tight (allowance/tips.rs)
@@ -107,6 +111,52 @@ pub struct HotSession {
     pub ratio: f64,
     /// The session's first event (ms)
     pub started: i64,
+}
+
+/// Spend at the usual pace: what's been spent plus a usual day (the median for its weekday) for
+/// each day to come. API-equivalent dollars.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendOutlook {
+    pub month_end: f64,
+    /// "2026-12-31"
+    pub month_last_day: String,
+    pub next_30_days: f64,
+    pub year_to_date: f64,
+    /// Days of history it's worked out from
+    pub days: u32,
+}
+
+/// The sessions drawing on one plan at the same time.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pool {
+    pub minutes: u32,
+    /// The fastest first; always two or more
+    pub sessions: Vec<PoolSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PoolSession {
+    /// "Claude Code"
+    pub harness: String,
+    pub harness_id: String,
+    pub session_id: String,
+    pub project: String,
+    /// In the last `minutes`, at API prices
+    pub cost: f64,
+    pub tokens: u64,
+    /// Of what the plan's sessions used in that time, 0–100
+    pub share: f64,
+}
+
+impl Pool {
+    /// "3 sessions are using it at once; third-eye is the fastest (62%)."
+    pub fn line(&self) -> String {
+        let Some(top) = self.sessions.first() else { return String::new() };
+        format!("{} sessions are using it at once; {} is the fastest ({:.0}%).", self.sessions.len(), top.project, top.share)
+    }
 }
 
 /// A suggestion to move work where there's room.
@@ -181,6 +231,8 @@ pub struct AccountView {
     /// Label for the account’s provider quota, spending or credit settings link.
     pub limit_settings_label: Option<String>,
     pub windows: Vec<WindowView>,
+    /// Filled in by the app: sessions sharing this plan right now, when there are several
+    pub pool: Option<Pool>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -205,6 +257,11 @@ pub struct WindowView {
     pub forecast: String,
     /// When it's projected to run out, if before the reset
     pub out_at: Option<i64>,
+    /// The earliest and latest likely run-out, from how much past weeks differ (forecast.rs)
+    pub cone: Option<(i64, i64)>,
+    /// Filled in by the app: API-equivalent dollars of work 1% of the window holds, learned from
+    /// this cycle and past ones (fit.rs)
+    pub usd_per_pct: Option<f64>,
     /// When this cycle started (reset time minus the window's length); None without a fixed length
     pub cycle_start: Option<i64>,
     /// Filled in by the app: API-equivalent work this cycle by the account's own agent (Claude Code
@@ -262,6 +319,8 @@ pub struct Settings {
     pub notify_reset: bool,
     /// Notifications paused until (ms), 0 = not paused, i64::MAX = until resumed
     pub paused_until: i64,
+    /// Notifications wait each night (or whenever) and come after, if they still apply
+    pub quiet_hours: QuietHours,
     /// Prompt to request more at this % (default 85)
     pub request_at: f64,
     /// Admin contact per account id: { "acct-1": { "name": "Jordan", "email": "…", "slack": "…" } }
@@ -269,6 +328,12 @@ pub struct Settings {
     /// The name signed under request messages ("Sam")
     pub my_name: String,
     pub update_check: bool,
+    /// The user's own prices by model id, over every price table (pricing.rs)
+    pub user_prices: std::collections::BTreeMap<String, crate::pricing::UserPrice>,
+    /// A model without a price counts at the cost its agent reported, where it does
+    pub use_reported_cost: bool,
+    /// Show API-equivalent dollars; off shows tokens in their place
+    pub show_api_cost: bool,
     /// Fetch the newest price table from GitHub once a day (pricing.rs); the bundled one otherwise
     pub fetch_prices: bool,
     pub start_at_login: bool,
@@ -286,7 +351,51 @@ pub struct Settings {
     pub agent_pause_left: f64,
 }
 
+/// Settings → Notifications → Quiet hours: a daily stretch in local time, "22:00" to "08:00".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QuietHours {
+    pub on: bool,
+    pub from: String,
+    pub to: String,
+}
+
+impl Default for QuietHours {
+    fn default() -> Self {
+        Self { on: false, from: "22:00".into(), to: "08:00".into() }
+    }
+}
+
+impl QuietHours {
+    /// Minutes after midnight for "22:00".
+    fn minute(s: &str) -> Option<u32> {
+        let (h, m) = s.split_once(':')?;
+        let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    }
+
+    pub fn valid(&self) -> bool {
+        Self::minute(&self.from).is_some() && Self::minute(&self.to).is_some()
+    }
+
+    /// Whether a minute of the day is in it. The same start and end is no time at all.
+    pub fn covers(&self, minute: u32) -> bool {
+        let (true, Some(a), Some(b)) = (self.on, Self::minute(&self.from), Self::minute(&self.to)) else { return false };
+        if a <= b {
+            (a..b).contains(&minute)
+        } else {
+            minute >= a || minute < b
+        }
+    }
+}
+
 impl Settings {
+    /// Notifications wait now, for quiet hours.
+    pub fn quiet_at(&self, now: i64) -> bool {
+        use chrono::{TimeZone, Timelike};
+        chrono::Local.timestamp_millis_opt(now).earliest().is_some_and(|t| self.quiet_hours.covers(t.hour() * 60 + t.minute()))
+    }
+
     /// `credits_per_usd`, or the default when it isn't a usable number.
     pub fn credits_per_usd(&self) -> f64 {
         if self.credits_per_usd.is_finite() && self.credits_per_usd > 0.0 {
@@ -367,10 +476,14 @@ impl Default for Settings {
             notify_projection: true,
             notify_reset: false,
             paused_until: 0,
+            quiet_hours: Default::default(),
             request_at: 85.0,
             admins: Default::default(),
             my_name: String::new(),
             update_check: true,
+            user_prices: Default::default(),
+            use_reported_cost: true,
+            show_api_cost: true,
             fetch_prices: true,
             start_at_login: false,
             rattleboard: RattleboardSettings::default(),
@@ -420,6 +533,11 @@ pub struct StatsView {
     pub kinds: Vec<KindShare>,
     /// Cloud models in the period that the price table doesn't know yet (counted at $0)
     pub unpriced: Vec<String>,
+    /// Other models no list has a price for (open models, custom providers), also counted at $0:
+    /// free, or worth a price of the user's own
+    pub no_list_price: Vec<String>,
+    /// Models with no price that count at the cost their agent reported
+    pub reported_cost: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]

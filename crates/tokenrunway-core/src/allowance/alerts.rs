@@ -19,6 +19,9 @@
 //!
 //! Every rule that fires comes back with `desktop` saying whether its switch is on; the desktop
 //! shows only those, and Rattleboard (rattleboard.rs) picks by its own level. Pausing holds both.
+//!
+//! Pausing drops what fires meanwhile. Quiet hours only put it off: nothing counts as fired during
+//! them, so whatever still holds when they end is said then, once.
 
 use crate::forecast;
 use crate::view::{AccountState, AccountView, HotSession, Settings, WindowView};
@@ -135,6 +138,9 @@ impl Memory {
 
     /// Spend goals and fast sessions, from the agents' logs. Paused like `evaluate`.
     pub fn evaluate_live(&mut self, today: Option<f64>, month: Option<f64>, hot: &[HotSession], s: &Settings, now: i64) -> Vec<Alert> {
+        if s.quiet_at(now) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let date = chrono::Local.timestamp_millis_opt(now).earliest().map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
         let goals = [("d", "today's", s.budget_daily, today, 2 * DAY), ("m", "this month's", s.budget_monthly, month, 32 * DAY)];
@@ -173,9 +179,9 @@ impl Memory {
                     desktop: s.notify_burn,
                     title: format!("Fast session in {}", h.project),
                     body: format!(
-                        "This {} session spent {} in the last {} minutes{pace}.",
+                        "This {} session {} in the last {} minutes{pace}.",
                         h.harness,
-                        crate::allowance::usd(h.cost),
+                        if s.show_api_cost { format!("spent {}", crate::allowance::usd(h.cost)) } else { "has been busy".to_string() },
                         h.minutes
                     ),
                 });
@@ -190,6 +196,15 @@ impl Memory {
     /// The notifications to show now. While paused, rules still count as fired, so resuming
     /// doesn't bring a backlog.
     pub fn evaluate(&mut self, accounts: &[AccountView], s: &Settings, now: i64) -> Vec<Alert> {
+        if s.quiet_at(now) {
+            // A reset in the night is old news by the morning.
+            for (a, w) in accounts.iter().flat_map(|a| a.windows.iter().map(move |w| (a, w))) {
+                if let Some(r) = w.resets_at {
+                    self.resets.insert(format!("{}/{}", a.id, w.id), r);
+                }
+            }
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let tips = super::tips::tips(accounts);
         for a in accounts {
@@ -242,6 +257,9 @@ impl Memory {
                             (Some(o), _) => body += &format!(" At this pace you'll run out {}.", out_words(o, now)),
                             (None, Some(p)) if w.pct < 100.0 => body += &format!(" On track to finish {} at ~{:.0}%.", period(w), p),
                             _ => {}
+                        }
+                        if let Some(p) = a.pool.as_ref().filter(|_| w.pct < 100.0) {
+                            body += &format!(" {}", p.line());
                         }
                         out.push(Alert {
                             account_id: a.id.clone(),
@@ -299,6 +317,9 @@ impl Memory {
                                 if let Some(t) = tips.iter().find(|t| t.account_id == a.id && t.window_id == w.id) {
                                     b = format!("{b} {}", t.text);
                                 }
+                                if let Some(p) = &a.pool {
+                                    b = format!("{b} {}", p.line());
+                                }
                                 b
                             },
                         });
@@ -317,7 +338,35 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::Status;
+    use crate::view::{Pool, PoolSession, QuietHours, Status};
+
+    #[test]
+    fn quiet_hours_put_alerts_off() {
+        let at = |h, m| chrono::Local.with_ymd_and_hms(2026, 12, 1, h, m, 0).unwrap().timestamp_millis();
+        let quiet = |from: &str, to: &str| QuietHours { on: true, from: from.into(), to: to.into() };
+        let s = Settings { quiet_hours: quiet("22:00", "08:00"), notify_reset: true, ..Default::default() };
+        assert!(s.quiet_at(at(23, 0)) && s.quiet_at(at(7, 59)) && !s.quiet_at(at(8, 0)) && !s.quiet_at(at(21, 59)));
+        assert!(!quiet("09:00", "09:00").covers(540) && quiet("09:00", "17:00").covers(540) && !quiet("9am", "5pm").covers(540));
+        assert!(!quiet("9am", "17:00").valid());
+        let reset = at(23, 59) + 2 * DAY;
+        let mut m = Memory::default();
+        m.evaluate(&[acct(10.0, None, reset - 7 * DAY)], &s, at(21, 0));
+        let busy = [acct(80.0, None, reset)];
+        assert!(m.evaluate(&busy, &s, at(23, 0)).is_empty());
+        assert!(m.evaluate_live(Some(9.0), None, &[], &Settings { budget_daily: 5.0, ..s.clone() }, at(23, 0)).is_empty());
+        let morning = m.evaluate(&busy, &s, at(8, 1));
+        assert_eq!(morning.iter().map(|a| a.kind).collect::<Vec<_>>(), [Kind::Warn], "still over; the reset is old news");
+        assert!(m.evaluate(&busy, &s, at(8, 2)).is_empty(), "once");
+    }
+
+    #[test]
+    fn alerts_name_who_shares_the_plan() {
+        let ps = |project: &str, share| PoolSession { project: project.into(), share, ..Default::default() };
+        let mut a = acct(80.0, None, 10 * DAY);
+        a.pool = Some(Pool { minutes: 20, sessions: vec![ps("third-eye", 62.0), ps("site", 38.0)] });
+        let out = Memory::default().evaluate(&[a], &Settings::default(), 5 * DAY);
+        assert!(out[0].body.ends_with("2 sessions are using it at once; third-eye is the fastest (62%)."), "{}", out[0].body);
+    }
 
     fn acct(pct: f64, out_at: Option<i64>, resets_at: i64) -> AccountView {
         AccountView {

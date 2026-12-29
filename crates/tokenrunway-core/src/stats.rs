@@ -6,7 +6,7 @@
 //! into local days with chrono, so day edges follow the time zone (and its DST) exactly.
 
 use crate::categorise::{self, ALL};
-use crate::ingest::{self, antigravity, claude_code, codex, lmstudio, opencode, Batch, Cursor, ProjectNames, Roots};
+use crate::ingest::{self, antigravity, claude_code, cline, codex, gemini, lmstudio, opencode, Batch, Cursor, ProjectNames, Roots};
 use crate::pricing;
 use crate::store::{Agg, SessionCall, SessionPart, SessionTotals, Store, BUCKET_MS};
 use crate::view::{
@@ -14,13 +14,15 @@ use crate::view::{
     ToolCount,
 };
 use chrono::{Duration, Local, NaiveDate, TimeZone};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub struct Stats {
     store: Mutex<Store>,
     roots: Roots,
+    /// What a usual day costs (live.rs), worked out again each hour
+    pub(crate) usual_days: Mutex<Option<crate::live::UsualDays>>,
 }
 
 /// Narrows the Stats and Dashboard views to one project and/or one model (the popover's Top
@@ -36,6 +38,8 @@ pub struct Filter {
     /// Only calls made under these CLI logins (`AccountRecord::logins`); None for any, including
     /// calls whose login can't be told
     pub logins: Option<Vec<String>>,
+    /// Rank and chart by tokens instead of cost (Settings → Prices, with API-equivalent cost off)
+    pub by_tokens: bool,
 }
 
 impl Filter {
@@ -43,7 +47,7 @@ impl Filter {
         self.project.is_none() && self.model.is_none() && self.harnesses.is_none() && self.logins.is_none()
     }
 
-    fn keeps(&self, harness: &str, account: Option<&str>, project: &str, model: &str) -> bool {
+    pub(crate) fn keeps(&self, harness: &str, account: Option<&str>, project: &str, model: &str) -> bool {
         self.harnesses.as_ref().is_none_or(|hs| hs.iter().any(|h| h == harness))
             && self.logins.as_ref().is_none_or(|ls| account.is_some_and(|a| ls.iter().any(|l| l == a)))
             && self.project.as_deref().is_none_or(|p| p == project)
@@ -70,12 +74,22 @@ impl Stats {
 
     /// The same, reading logs from `roots` instead of this machine's default places (tests).
     pub fn open_with(db: &Path, roots: Roots) -> Result<Self, String> {
-        Ok(Self { store: Mutex::new(Store::open(db)?), roots })
+        Ok(Self::over(Store::open(db)?, roots))
     }
 
     /// A throwaway database over this machine's logs (the command line, with no app data).
     pub fn in_memory() -> Result<Self, String> {
-        Ok(Self { store: Mutex::new(Store::open_in_memory()?), roots: Roots::default_for_this_machine() })
+        Ok(Self::over(Store::open_in_memory()?, Roots::default_for_this_machine()))
+    }
+
+    /// Only to look things up in a database the running app keeps: nothing is written, so a process
+    /// with other prices can't change the stored costs.
+    pub fn open_read_only(db: &Path) -> Result<Self, String> {
+        Ok(Self::over(Store::open_read_only(db)?, Roots::default()))
+    }
+
+    fn over(store: Store, roots: Roots) -> Self {
+        Self { store: Mutex::new(store), roots, usual_days: Mutex::new(None) }
     }
 
     pub(crate) fn store(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -125,6 +139,31 @@ impl Stats {
                 jobs.push((antigravity::ID, path, antigravity::read, None));
             }
         }
+        for root in &self.roots.gemini {
+            for p in ingest::files_under(root, &gemini::is_log).into_iter().filter(|p| p.components().any(|c| c.as_os_str() == "chats")) {
+                jobs.push((gemini::ID, p, gemini::read, None));
+            }
+        }
+        let mut cline_ids = BTreeSet::new();
+        let tasks: [(&'static str, &[PathBuf], Reader); 3] = [
+            ("cline", &self.roots.cline_tasks, cline::read_cline),
+            ("roo", &self.roots.roo_tasks, cline::read_roo),
+            ("kilo-tasks", &self.roots.kilo_tasks, cline::read_kilo),
+        ];
+        for (src, roots, read) in tasks {
+            for p in roots.iter().flat_map(|r| ingest::files_under(r, &|n| n == cline::TASK_FILE)) {
+                if src == "cline" {
+                    cline_ids.insert(cline::session_id(&p));
+                }
+                jobs.push((src, p, read, None));
+            }
+        }
+        for p in self.roots.cline_sessions.iter().flat_map(|r| ingest::files_under(r, &cline::is_session)) {
+            // A session also kept as a task is counted once, there.
+            if !cline_ids.contains(&cline::session_id(&p)) {
+                jobs.push(("cline-sessions", p, cline::read_session, None));
+            }
+        }
         self.backfill_codex_accounts(&jobs);
         // Only the files that changed since their cursor.
         let jobs: Vec<_> = jobs
@@ -160,7 +199,9 @@ impl Stats {
                 });
             }
         });
-        self.ingest_opencode(&cursors, &names, &report);
+        for (app, roots) in [(opencode::OPENCODE, &self.roots.opencode), (opencode::KILO, &self.roots.kilo)] {
+            self.ingest_opencode(app, roots, &cursors, &names, &report);
+        }
 
         let mut r = report.into_inner().unwrap_or_else(|e| e.into_inner());
         if r.events_added > 0 {
@@ -206,20 +247,28 @@ impl Stats {
         }
     }
 
-    fn ingest_opencode(&self, cursors: &HashMap<(String, String), Cursor>, names: &Mutex<ProjectNames>, report: &Mutex<IngestReport>) {
-        for root in &self.roots.opencode {
-            let db = root.join("opencode.db");
+    fn ingest_opencode(
+        &self,
+        app: opencode::App,
+        roots: &[PathBuf],
+        cursors: &HashMap<(String, String), Cursor>,
+        names: &Mutex<ProjectNames>,
+        report: &Mutex<IngestReport>,
+    ) {
+        let storage = format!("{}-storage", app.source);
+        for root in roots {
+            let db = root.join(app.db);
             if let Some((size, mtime)) = ingest::stat(&db) {
                 // The WAL holds the latest writes until a checkpoint, so it counts too.
-                let (ws, wm) = ingest::stat(&root.join("opencode.db-wal")).unwrap_or((0, 0));
+                let (ws, wm) = ingest::stat(&root.join(format!("{}-wal", app.db))).unwrap_or((0, 0));
                 let (size, mtime) = (size + ws, mtime.max(wm));
                 let path = db.to_string_lossy().into_owned();
-                let cur = cursors.get(&("opencode".to_string(), path.clone())).cloned().unwrap_or_default();
+                let cur = cursors.get(&(app.source.to_string(), path.clone())).cloned().unwrap_or_default();
                 if cur.size != size || cur.mtime != mtime {
-                    match opencode::read_db(&db, cur.offset) {
+                    match opencode::read_db(app, &db, cur.offset) {
                         Ok((b, newest)) => {
                             let c = Cursor { size, mtime, offset: newest, state: String::new() };
-                            self.write("opencode", &path, None, &b, &c, names, report);
+                            self.write(app.source, &path, None, &b, &c, names, report);
                         }
                         Err(e) => report.lock().unwrap_or_else(|e| e.into_inner()).errors.push(e),
                     }
@@ -234,12 +283,12 @@ impl Stats {
                 let size = stats.iter().map(|s| s.0).sum::<u64>() + stats.len() as u64;
                 let mtime = stats.iter().map(|s| s.1).max().unwrap_or(0);
                 let path = dir.to_string_lossy().into_owned();
-                let cur = cursors.get(&("opencode-storage".to_string(), path.clone())).cloned().unwrap_or_default();
+                let cur = cursors.get(&(storage.clone(), path.clone())).cloned().unwrap_or_default();
                 if cur.size == size && cur.mtime == mtime {
                     continue;
                 }
-                let b = opencode::read_storage_session(&dir, &root.join("storage").join("part"));
-                self.write("opencode-storage", &path, None, &b, &Cursor { size, mtime, ..Default::default() }, names, report);
+                let b = opencode::read_storage_session(app, &dir, &root.join("storage").join("part"));
+                self.write(&storage, &path, None, &b, &Cursor { size, mtime, ..Default::default() }, names, report);
             }
         }
     }
@@ -279,10 +328,17 @@ impl Stats {
         let mut projects: HashMap<String, (f64, u64)> = HashMap::new();
         let mut kinds: HashMap<String, u64> = HashMap::new();
         let mut daily: HashMap<NaiveDate, (f64, u64)> = HashMap::new();
-        let mut unpriced = std::collections::BTreeSet::new();
+        let (mut unpriced, mut no_list, mut reported) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for r in &rows {
-            if r.tokens() > 0 && pricing::is_cloud(&r.model) && pricing::lookup(&r.model).is_none() {
-                unpriced.insert(pricing::display_name(&r.model));
+            if r.tokens() > 0 && !pricing::is_local(&r.model) && pricing::lookup(&r.model).is_none() {
+                let to = if r.cost > 0.0 {
+                    &mut reported
+                } else if pricing::is_cloud(&r.model) {
+                    &mut unpriced
+                } else {
+                    &mut no_list
+                };
+                to.insert(pricing::display_name(&r.model));
             }
             v.spend_api += r.cost;
             v.tokens.input += r.input;
@@ -311,15 +367,24 @@ impl Stats {
             v.actual_note = Some(format!("{} reported", actual_from.join(" + ")));
         }
         v.daily = p.days.iter().map(|d| day_cost(d, daily.get(d).copied().unwrap_or_default())).collect();
+        let top = if f.by_tokens { top_tokens } else { top };
         v.models = top(models, 4);
         v.local_models = top(local, 4);
         v.projects = top(projects, 4);
         v.kinds = kind_shares(&kinds);
-        v.unpriced = unpriced.into_iter().collect();
+        // A model with a reported cost on some calls only belongs with those.
+        v.unpriced = unpriced.difference(&reported).cloned().collect();
+        v.no_list_price = no_list.difference(&reported).cloned().collect();
+        v.reported_cost = reported.into_iter().collect();
         v
     }
 
     pub fn harness(&self, period: &str, now: i64) -> HarnessView {
+        self.harness_by(period, false, now)
+    }
+
+    /// `harness`, with each one's share and daily shape by tokens instead of cost.
+    pub fn harness_by(&self, period: &str, by_tokens: bool, now: i64) -> HarnessView {
         let p = Span::of(period, now);
         let week = Span::of("7d", now);
         let (rows, parts, week_rows) = {
@@ -349,7 +414,7 @@ impl Stats {
         let mut days = Days::new();
         let mut week_cost: HashMap<(String, NaiveDate), f64> = HashMap::new();
         for r in &week_rows {
-            *week_cost.entry((r.harness.clone(), days.of(r.bucket))).or_default() += r.cost;
+            *week_cost.entry((r.harness.clone(), days.of(r.bucket))).or_default() += if by_tokens { r.tokens() as f64 } else { r.cost };
         }
         let total_cost: f64 = hs.values().map(|h| h.cost).sum();
         let total_tokens: u64 = hs.values().map(|h| h.tokens).sum();
@@ -359,7 +424,7 @@ impl Stats {
                 let mine: Vec<&Session> = sessions.iter().filter(|s| s.harness == id).collect();
                 let avg = if mine.is_empty() { 0 } else { mine.iter().map(|s| s.active).sum::<i64>() / mine.len() as i64 };
                 // Share of spend; by tokens when nothing has a price (local models).
-                let share = if total_cost > 0.0 {
+                let share = if total_cost > 0.0 && !by_tokens {
                     h.cost / total_cost * 100.0
                 } else if total_tokens > 0 {
                     h.tokens as f64 / total_tokens as f64 * 100.0
@@ -427,8 +492,9 @@ impl Stats {
                 continue;
             }
             let k = key(r);
-            *by_key.entry(k.clone()).or_default() += r.cost;
-            *cells.entry((k, d)).or_default() += r.cost;
+            let v = if f.by_tokens { r.tokens() as f64 } else { r.cost };
+            *by_key.entry(k.clone()).or_default() += v;
+            *cells.entry((k, d)).or_default() += v;
         }
         let mut keys: Vec<(String, f64)> = by_key.into_iter().collect();
         keys.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -559,6 +625,14 @@ fn top(m: HashMap<String, (f64, u64)>, n: usize) -> Vec<Ranked> {
     v
 }
 
+/// The biggest `n` by tokens.
+fn top_tokens(m: HashMap<String, (f64, u64)>, n: usize) -> Vec<Ranked> {
+    let mut v = top(m, usize::MAX);
+    v.sort_by_key(|r| std::cmp::Reverse(r.tokens));
+    v.truncate(n);
+    v
+}
+
 /// All ten categories, biggest share of tokens first (ties in the usual order).
 fn kind_shares(kinds: &HashMap<String, u64>) -> Vec<KindShare> {
     let total: u64 = kinds.values().sum();
@@ -577,7 +651,7 @@ fn top_kind(kinds: &HashMap<String, u64>) -> String {
     kinds.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| category_label(k).to_string()).unwrap_or_default()
 }
 
-fn category_label(id: &str) -> &'static str {
+pub(crate) fn category_label(id: &str) -> &'static str {
     categorise::from_id(id).map(categorise::label).unwrap_or("Chat")
 }
 
@@ -589,6 +663,8 @@ pub fn harness_name(id: &str) -> &str {
         "gemini-cli" => "Gemini CLI",
         "antigravity" => "Antigravity",
         "cline" => "Cline",
+        "roo" => "Roo Code",
+        "kilo" => "Kilo Code",
         "cursor" => "Cursor",
         "lmstudio" => "LM Studio",
         other => other,

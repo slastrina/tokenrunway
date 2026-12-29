@@ -50,6 +50,26 @@
     ]);
   });
 
+  // ---------- export ----------
+  // Writes what's on show (its range and filters) to Downloads.
+  $('#export').addEventListener('click', (e) => {
+    const save = async (what) => {
+      const l = $('#export-l');
+      l.textContent = 'Exporting…';
+      try {
+        const name = await invoke('export_data', { what, period: S.period, account: S.account, project: S.project, model: S.model });
+        l.textContent = 'Saved';
+        $('#say').textContent = `Saved ${name} to Downloads`;
+      } catch (err) { l.textContent = 'Couldn’t export'; $('#say').textContent = String(err?.message || err); l.title = String(err?.message || err); }
+      setTimeout(() => { l.textContent = 'Export'; l.title = ''; }, 3000);
+    };
+    C.menu(e.currentTarget, [
+      { label: 'Sessions (CSV)', onSelect: () => save('sessions') },
+      { label: 'Daily totals (CSV)', onSelect: () => save('days') },
+      { label: 'Both (JSON)', onSelect: () => save('json') },
+    ]);
+  });
+
   // ---------- data ----------
   let seq = 0;
   async function load() {
@@ -72,6 +92,7 @@
   }
 
   function draw() {
+    document.documentElement.classList.toggle('no-cost', !costShown());
     filters(); kpis(); stacked(); burndown(); sessions(); resets(); heatmap();
     projects(); recap(); value(); tips();
     C.tick();
@@ -79,6 +100,12 @@
 
   // Whole dollars from $10; cents below, so a $0.12 Codex day doesn't read as $0.
   const cash = (n) => C.money(n, Math.abs(n ?? 0) >= 10 ? 0 : 2);
+  // Settings → Prices → Show API-equivalent cost. Off, the numbers and charts are in tokens.
+  const costShown = () => S.app?.settings?.showApiCost !== false;
+  const amount = (n) => (costShown() ? cash(n) : C.tokens(Math.round(n)));
+  const amountFull = (n) => (costShown() ? C.money(n) : C.tokens(Math.round(n)));
+  const measure = () => (costShown() ? 'spend' : 'tokens');
+  const of = (x) => (costShown() ? x.cost : x.tokens);
   const periodWords = () => ({ '7d': '7 days', '30d': '30 days', '90d': '90 days', lifetime: 'Lifetime' })[S.period];
   function kpis() {
     const d = S.data;
@@ -92,13 +119,13 @@
     const next = (d.resets || [])[0];
     const tiles = [
       // With an account picked, whose work it is ("Claude Code · since 29 Oct") says more than the period, which the toggle shows.
-      ['Spend · API-equivalent', cash(spend), S.project || S.model ? `${periodWords()} · ${esc(S.project || S.model)}` : acc && d.scope ? esc(d.scope) : `${periodWords()} · ${acc ? esc(acc.name) : 'all harnesses'}`, ''],
+      costShown() && ['Spend · API-equivalent', cash(spend), S.project || S.model ? `${periodWords()} · ${esc(S.project || S.model)}` : acc && d.scope ? esc(d.scope) : `${periodWords()} · ${acc ? esc(acc.name) : 'all harnesses'}`, ''],
       ['Actually billed', d.billed != null ? C.money(d.billed, 2) : '—', d.billed != null ? esc(d.billedNote || 'where a source reports it') : 'No source reports billing', ''],
-      ['Tokens', C.tokens(tokens), d.cacheShare != null ? `${Math.round(d.cacheShare)}% cache reads` : 'in range', ''],
+      ['Tokens', C.tokens(tokens), !costShown() && acc && d.scope ? esc(d.scope) : d.cacheShare != null ? `${Math.round(d.cacheShare)}% cache reads` : 'in range', ''],
       ['Sessions', String(d.sessionsTotal ?? sess.length), sess.length ? `avg ${C.minutes(avg)} · ${harnesses} harness${harnesses === 1 ? '' : 'es'}` : 'none in range', ''],
       ['Ran out', d.ranOut != null ? `${d.ranOut}×` : '—', d.ranOut != null ? esc(d.ranOutNote || 'in range') : 'not tracked yet', d.ranOut ? 'color:var(--crit-text)' : ''],
       ['Next reset', next ? `<span data-left="${next.resetsAt}">${C.dur(next.resetsAt - Date.now())}</span>` : '—', next ? `${esc(next.account)} · ${esc(C.when(next.resetsAt))}` : 'no windows', ''],
-    ];
+    ].filter(Boolean);
     $('#kpis').innerHTML = tiles.map(([k, v, s, st]) => `<div class="kpi"><span class="k">${k}</span><span class="v" style="${st}">${v}</span><span class="s">${s}</span></div>`).join('');
   }
 
@@ -132,14 +159,14 @@
       used.add(c);
       return { ...s, c, total: s.values.reduce((a, b) => a + b, 0) };
     });
-    $('#chart-t').textContent = `Daily spend by ${S.group}`;
-    $('#chart-s').textContent = days.length ? `API-equivalent, ${C.dayMonth(C.isoDay(days[0]))} to today` : 'API-equivalent';
+    $('#chart-t').textContent = `Daily ${measure()} by ${S.group}`;
+    $('#chart-s').textContent = days.length ? `${costShown() ? 'API-equivalent, ' : ''}${C.dayMonth(C.isoDay(days[0]))} to today` : '';
     const legend = $('#legend');
     legend.textContent = '';
     for (const s of series) {
       const sp = document.createElement('span');
       const i = document.createElement('i'); i.style.background = `var(${s.c})`;
-      const b = document.createElement('b'); b.textContent = cash(s.total);
+      const b = document.createElement('b'); b.textContent = amount(s.total);
       sp.append(i, document.createTextNode(s.name + ' '), b);
       legend.appendChild(sp);
     }
@@ -151,11 +178,11 @@
     const step = nice(Math.max(...totals));
     const yMax = Math.max(step * 3, Math.ceil(Math.max(...totals) / step) * step);
     const y = (v) => top + plotH - (v / yMax) * plotH;
-    const svg = el('svg', { width: W, height: H, role: 'img', 'aria-label': `Stacked daily spend by ${S.group}, ${days.length} days. ${series.map((s) => `${s.name} ${cash(s.total)}`).join(', ')}.` }, box);
+    const svg = el('svg', { width: W, height: H, role: 'img', 'aria-label': `Stacked daily ${measure()} by ${S.group}, ${days.length} days. ${series.map((s) => `${s.name} ${amount(s.total)}`).join(', ')}.` }, box);
     for (let v = 0; v <= yMax + 1e-9; v += step) {
       el('line', { x1: L, x2: W, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1 }, svg);
       const t = el('text', { x: 0, y: y(v) + 3.5, 'font-size': 10.5, fill: 'var(--fg3)' }, svg);
-      t.textContent = '$' + (step < 0.1 ? v.toFixed(2) : step < 1 ? v.toFixed(1) : Math.round(v));
+      t.textContent = !costShown() ? C.tokens(Math.round(v)) : '$' + (step < 0.1 ? v.toFixed(2) : step < 1 ? v.toFixed(1) : Math.round(v));
     }
     const n = days.length;
     const gap = n <= 31 ? 4 : n <= 60 ? 2 : 1;
@@ -177,7 +204,7 @@
       hit.addEventListener('pointermove', (e) => {
         svg.querySelectorAll('g.on').forEach((o) => o.classList.remove('on'));
         g.classList.add('on');
-        C.tip.show(e.clientX, e.clientY, [{ head: true, label: `${dayLabel(day)} · ${C.money(totals[i])}` }, ...series.map((s) => ({ color: s.c, value: C.money(s.values[i] || 0), label: s.name }))]);
+        C.tip.show(e.clientX, e.clientY, [{ head: true, label: `${dayLabel(day)} · ${amountFull(totals[i])}` }, ...series.map((s) => ({ color: s.c, value: amountFull(s.values[i] || 0), label: s.name }))]);
       });
       hit.addEventListener('pointerleave', () => { g.classList.remove('on'); C.tip.hide(); });
     });
@@ -221,7 +248,7 @@
     svg += `<text x="${f(nowLabelX)}" y="170" text-anchor="middle" font-size="9.5" fill="var(--fg2)">now ${esc(C.clock(nowT))}</text>`
       + `<text x="36" y="170" text-anchor="start" font-size="9.5" fill="var(--fg3)">${esc(C.clock(b.start))}</text>`
       + `<text x="306" y="170" text-anchor="end" font-size="9.5" fill="var(--ok-text)">reset ${esc(C.clock(b.reset))}</text>`;
-    if (b.cone) svg += `<text x="171" y="186" text-anchor="middle" font-size="9.5" fill="var(--fg3)">cone = ${esc(C.clock(b.cone[0]))} to ${esc(C.clock(b.cone[1]))} at recent pace</text>`;
+    if (b.cone) svg += `<text x="171" y="186" text-anchor="middle" font-size="9.5" fill="var(--fg3)">likely between ${esc(C.clock(b.cone[0]))} and ${esc(C.clock(b.cone[1]))}</text>`;
     // Hover targets on each reading.
     svg += pts.map(([x, y], i) => `<circle cx="${f(x)}" cy="${f(y)}" r="9" fill="transparent" data-i="${i}"/>`).join('');
     box.innerHTML = svg + '</svg>';
@@ -242,7 +269,7 @@
     const d = S.data;
     const rows = d.sessions || [];
     $('#sess-n').textContent = `${d.sessionsTotal ?? rows.length} in range · newest first`;
-    $('#sessions').innerHTML = rows.length ? rows.map((s, i) => `<tr class="go" tabindex="0" data-i="${i}" aria-label="${esc(s.harness)} session in ${esc(s.project)}, ${esc(startedText(s.started))}, ${esc(C.isLocal(s.harness) ? 'free' : C.money(s.cost))}. Show its steps">`
+    $('#sessions').innerHTML = rows.length ? rows.map((s, i) => `<tr class="go" tabindex="0" data-i="${i}" aria-label="${esc(s.harness)} session in ${esc(s.project)}, ${esc(startedText(s.started))}, ${esc(!costShown() ? `${C.tokens(s.tokens)} tokens` : C.isLocal(s.harness) ? 'free' : C.money(s.cost))}. Show its steps">`
       + `<td class="dim">${esc(startedText(s.started))}</td>`
       + `<td><span class="dot" style="--c:var(${C.harnessVar(s.harness)})"></span>${esc(s.harness)}</td>`
       + `<td class="mono">${esc(s.project)}</td><td class="dim">${esc(s.model)}</td><td class="dim">${esc(s.kind)}</td>`
@@ -312,7 +339,7 @@
       const kpi = (k, v, s) => `<div class="kpi"><span class="k">${k}</span><span class="v">${v}</span><span class="s">${s}</span></div>`;
       const misses = d.steps.filter((s) => s.cacheMiss).length;
       const kpis = `<div class="kpis dr-k">`
-        + kpi('Cost', esc(price(d.cost)), esc(free() ? d.models[0] || '' : 'at API prices'))
+        + (costShown() ? kpi('Cost', esc(price(d.cost)), esc(free() ? d.models[0] || '' : 'at API prices')) : '')
         + kpi('Tokens', esc(C.tokens(d.tokens)), prompt ? `${Math.round((cached / prompt) * 100)}% from the cache` : 'no prompt tokens')
         + kpi('Steps', esc(String(d.stepsTotal)), `${d.calls} call${d.calls === 1 ? '' : 's'}`)
         + kpi('Cache misses', esc(String(misses)), misses ? 'cache rebuilt' : 'cache held')
@@ -325,7 +352,7 @@
         return `<li class="st${s.expensive ? ' hi' : ''}" aria-label="Step ${i + 1}">`
           + `<div class="l1"><span class="when">${esc(at(s.ts, d.started))}</span>`
           + `<span class="mdl">${esc(s.model)}${s.calls > 1 ? ` <span class="dim">· ${s.calls} calls</span>` : ''}</span>${marks}<span class="flex"></span>`
-          + `<span class="kd">${esc(s.kind)}</span><b class="c">${esc(price(s.cost))}</b></div>`
+          + `<span class="kd">${esc(s.kind)}</span><b class="c">${esc(costShown() ? price(s.cost) : C.tokens(s.input + s.output + s.cacheRead + s.cacheWrite))}</b></div>`
           + `<div class="l2">${esc(tok)}</div>`
           + (s.tools.length ? `<div class="tools sm">${toolList(s.tools, 4)}</div>` : '')
           + '</li>';
@@ -333,7 +360,7 @@
       const cut = d.stepsTotal > d.steps.length ? `<p class="dim sm">Showing the first ${d.steps.length} of ${d.stepsTotal} steps. The totals and the chart cover the whole session.</p>` : '';
       return head(d.harness, d.project, d.branch, sub)
         + `<div class="dr-body">${kpis}`
-        + `<section><div class="ph"><h3 class="flex">Cost over the session</h3><span class="muted sm">${free() ? 'tokens are free here' : 'running total'}</span></div><div class="dr-chart" id="dr-chart"></div></section>`
+        + (!costShown() ? '' : `<section><div class="ph"><h3 class="flex">Cost over the session</h3><span class="muted sm">${free() ? 'tokens are free here' : 'running total'}</span></div><div class="dr-chart" id="dr-chart"></div></section>`)
         + `<section><div class="ph"><h3 class="flex">Tools</h3><span class="muted sm">names only</span></div>${tools}</section>`
         + `<section><div class="ph"><h3 class="flex">Steps</h3><span class="muted sm">a prompt and the calls that answered it</span></div><ol class="steps">${steps}</ol>${cut}</section>`
         + '</div>';
@@ -413,7 +440,7 @@
       const k = offset + i;
       const r = el('rect', { class: 'cell', x: Math.floor(k / 7) * 11, y: (k % 7) * 11, width: 9, height: 9, rx: 2, fill: `var(--heat${level(d.tokens)})` }, svg);
       if (d.day === today) { r.setAttribute('stroke', 'var(--fg1)'); r.setAttribute('stroke-width', '1.5'); }
-      r.addEventListener('pointermove', (e) => C.tip.show(e.clientX, e.clientY, [{ head: true, label: `${C.weekday(C.isoDay(d.day))} ${C.dayMonth(C.isoDay(d.day))}` }, { value: C.tokens(d.tokens), label: `tokens · ${C.money(d.cost)}` }]));
+      r.addEventListener('pointermove', (e) => C.tip.show(e.clientX, e.clientY, [{ head: true, label: `${C.weekday(C.isoDay(d.day))} ${C.dayMonth(C.isoDay(d.day))}` }, { value: C.tokens(d.tokens), label: costShown() ? `tokens · ${C.money(d.cost)}` : 'tokens' }]));
       r.addEventListener('pointerleave', () => C.tip.hide());
     });
   }
@@ -444,15 +471,17 @@
   const branchName = (b) => (b ? `<span class="mono">${esc(b)}</span>` : '<span>No branch</span>');
   function projects() {
     const ins = S.ins;
-    const rows = ins?.projects || [];
+    // Ranked by what's shown.
+    const rows = [...(ins?.projects || [])];
+    if (!costShown()) rows.sort((a, b) => b.tokens - a.tokens);
     const one = S.project ? rows.find((p) => p.name === S.project) : null;
     $('#proj-back').hidden = !S.project;
     const usual = ins?.usualCacheHit;
     const cache = (c) => (c == null ? '<span class="dim">—</span>' : `<span class="${usual != null && c < usual / 2 && usual - c >= 20 ? 'low' : ''}">${Math.round(c)}%</span>`);
     if (S.project) {
       $('#proj-t').textContent = S.project;
-      $('#proj-s').textContent = one ? `${one.branchesTotal} branch${one.branchesTotal === 1 ? '' : 'es'} · ${C.money(one.cost)} · cache ${one.cacheHit == null ? '—' : Math.round(one.cacheHit) + '%'}` : 'nothing in range';
-      $('#proj-head').innerHTML = '<tr><th scope="col">Branch</th><th scope="col" class="r">Sessions</th><th scope="col" class="r">Tokens</th><th scope="col">Last active</th><th scope="col" class="r">Cost</th></tr>';
+      $('#proj-s').textContent = one ? `${one.branchesTotal} branch${one.branchesTotal === 1 ? '' : 'es'} · ${costShown() ? C.money(one.cost) : `${C.tokens(one.tokens)} tokens`} · cache ${one.cacheHit == null ? '—' : Math.round(one.cacheHit) + '%'}` : 'nothing in range';
+      $('#proj-head').innerHTML = '<tr><th scope="col">Branch</th><th scope="col" class="r">Sessions</th><th scope="col" class="r">Tokens</th><th scope="col">Last active</th><th scope="col" class="r cost">Cost</th></tr>';
       const top = Math.max(0, ...(one?.branches || []).map((b) => b.cost));
       $('#projects').innerHTML = one?.branches?.length ? one.branches.map((b) => `<tr><td>${branchName(b.name)}</td><td class="r dim">${b.sessions}</td><td class="r">${esc(C.tokens(b.tokens))}</td>`
         + `<td class="dim">${esc(startedText(b.last))}</td><td class="r cost">${esc(C.money(b.cost))}<span class="bar-in" aria-hidden="true"><i style="width:${top ? Math.round((b.cost / top) * 100) : 0}%"></i></span></td></tr>`).join('')
@@ -460,11 +489,11 @@
       return;
     }
     $('#proj-t').textContent = 'Projects';
-    $('#proj-s').textContent = ins ? `${ins.projectsTotal} in range · by cost${ins.projectsTotal > rows.length ? `, top ${rows.length}` : ''}${S.model ? ' · all models' : ''}` : '';
-    $('#proj-head').innerHTML = '<tr><th scope="col">Project</th><th scope="col">Top branches</th><th scope="col" class="r">Sessions</th><th scope="col" class="r">Cache</th><th scope="col" class="r">Tokens</th><th scope="col" class="r">Cost</th></tr>';
-    $('#projects').innerHTML = rows.length ? rows.map((p) => `<tr class="go" tabindex="0" data-project="${esc(p.name)}" aria-label="${esc(p.name)}: ${esc(C.money(p.cost))}. Show its branches and sessions">`
+    $('#proj-s').textContent = ins ? `${ins.projectsTotal} in range${costShown() ? ' · by cost' : ''}${ins.projectsTotal > rows.length ? `, top ${rows.length}` : ''}${S.model ? ' · all models' : ''}` : '';
+    $('#proj-head').innerHTML = '<tr><th scope="col">Project</th><th scope="col">Top branches</th><th scope="col" class="r">Sessions</th><th scope="col" class="r">Cache</th><th scope="col" class="r">Tokens</th><th scope="col" class="r cost">Cost</th></tr>';
+    $('#projects').innerHTML = rows.length ? rows.map((p) => `<tr class="go" tabindex="0" data-project="${esc(p.name)}" aria-label="${esc(p.name)}: ${esc(amountFull(of(p)))}. Show its branches and sessions">`
       + `<td class="mono">${esc(p.name)}</td>`
-      + `<td class="br">${p.branches.map((b) => `<span>${branchName(b.name)} ${esc(cash(b.cost))}</span>`).join('')}${p.branchesTotal > p.branches.length ? `<span>+${p.branchesTotal - p.branches.length} more</span>` : ''}</td>`
+      + `<td class="br">${p.branches.map((b) => `<span>${branchName(b.name)} ${esc(amount(of(b)))}</span>`).join('')}${p.branchesTotal > p.branches.length ? `<span>+${p.branchesTotal - p.branches.length} more</span>` : ''}</td>`
       + `<td class="r dim">${p.sessions}</td><td class="r">${cache(p.cacheHit)}</td><td class="r">${esc(C.tokens(p.tokens))}</td><td class="r cost">${esc(C.money(p.cost))}</td></tr>`).join('')
       : '<tr><td colspan="6" class="dim" style="text-align:center;padding:24px">No projects in this range.</td></tr>';
   }
@@ -479,18 +508,19 @@
     const box = $('#recap');
     if (!r) { $('#recap-d').textContent = ''; box.innerHTML = '<div class="empty" style="padding:8px 0">Nothing last week.</div>'; return; }
     $('#recap-d').textContent = `${C.dayMonth(C.isoDay(r.from))} – ${C.dayMonth(C.isoDay(r.to))}`;
-    const delta = r.changePct == null ? 'nothing the week before' : Math.abs(r.changePct) < 3 ? 'about the same as the week before' : `${r.changePct > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.changePct))}% on the week before`;
+    const delta = !costShown() ? `tokens in ${r.sessions} session${r.sessions === 1 ? '' : 's'}` : r.changePct == null ? 'nothing the week before' : Math.abs(r.changePct) < 3 ? 'about the same as the week before' : `${r.changePct > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.changePct))}% on the week before`;
     const fact = (k, v) => (v ? `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>` : '');
     const b = r.biggest;
-    box.innerHTML = `<div class="big"><b>${esc(cash(r.spend))}</b><span class="delta">${esc(delta)}</span></div>`
-      + `<dl class="facts">${fact('Tokens', `${C.tokens(r.tokens)} in ${r.sessions} session${r.sessions === 1 ? '' : 's'}`)}`
-      + fact('Top project', r.topProject && `${r.topProject.name} · ${cash(r.topProject.cost)}`)
-      + fact('Top model', r.topModel && `${r.topModel.name} · ${cash(r.topModel.cost)}`)
-      + fact('Biggest session', b && `${C.money(b.cost)} · ${b.project} · ${b.harness}`) + '</dl>';
+    box.innerHTML = `<div class="big"><b>${esc(costShown() ? cash(r.spend) : C.tokens(r.tokens))}</b><span class="delta">${esc(delta)}</span></div>`
+      + `<dl class="facts">${fact('Tokens', costShown() && `${C.tokens(r.tokens)} in ${r.sessions} session${r.sessions === 1 ? '' : 's'}`)}`
+      + fact('Top project', r.topProject && `${r.topProject.name} · ${amount(of(r.topProject))}`)
+      + fact('Top model', r.topModel && `${r.topModel.name} · ${amount(of(r.topModel))}`)
+      + fact('Biggest session', b && `${amountFull(of(b))} · ${b.project} · ${b.harness}`) + '</dl>';
   }
 
   // ---------- subscription value ----------
   function value() {
+    $('.panel.value').hidden = !costShown();
     const rows = S.ins?.value || [];
     // The big number says the multiple, so the line drops its "(16×)".
     $('#value').innerHTML = rows.length ? rows.map((v) => `<div class="vr"><p>${esc(v.multiple != null ? v.line.replace(/ \([\d.]+×\)$/, '.') : v.line)}</p>`
@@ -512,7 +542,7 @@
   let rz;
   new ResizeObserver(() => { clearTimeout(rz); rz = setTimeout(() => { if (S.data) stacked(); }, 60); }).observe($('#chart'));
   listen('tr://stats-changed', () => { load(); drill.reload(); });
-  listen('tr://state', ({ payload }) => { S.app = payload; C.setOs(payload.os); controls(); if (S.data) { resets(); kpis(); } });
+  listen('tr://state', ({ payload }) => { const was = costShown(); S.app = payload; C.setOs(payload.os); controls(); if (S.data) { if (costShown() === was) { resets(); kpis(); } else load(); } });
 
   controls();
   try { S.app = await invoke('get_state'); C.setOs(S.app.os); controls(); } catch { /* accounts menu stays empty */ }

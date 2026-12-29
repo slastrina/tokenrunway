@@ -313,6 +313,28 @@ impl Stats {
     }
 }
 
+impl Recap {
+    /// The same week in tokens, for when API-equivalent cost is hidden.
+    pub fn in_tokens(mut self) -> Self {
+        let n = |t: u64| match t {
+            1_000_000_000.. => format!("{:.1}B", t as f64 / 1e9),
+            1_000_000.. => format!("{:.1}M", t as f64 / 1e6),
+            1_000.. => format!("{:.0}k", t as f64 / 1e3),
+            _ => t.to_string(),
+        };
+        self.title = format!("Last week: {} tokens of AI work", n(self.tokens));
+        let mut body = vec![format!("{} session{}.", self.sessions, if self.sessions == 1 { "" } else { "s" })];
+        if let Some(p) = &self.top_project {
+            body.push(format!("Most went to {} ({} tokens).", p.name, n(p.tokens)));
+        }
+        if let Some(s) = &self.biggest {
+            body.push(format!("Biggest session: {} tokens in {}, mostly on {}.", n(s.tokens), s.harness, s.project));
+        }
+        self.body = body.join(" ");
+        self
+    }
+}
+
 fn recap_from(from: NaiveDate, rows: &[Agg], prev_rows: &[Agg], sessions: &[SessionRow]) -> Option<Recap> {
     let spend: f64 = rows.iter().map(|r| r.cost).sum();
     let tokens: u64 = rows.iter().map(Agg::tokens).sum();

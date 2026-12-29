@@ -9,6 +9,8 @@ pub mod agent;
 pub mod allowance;
 pub mod categorise;
 pub mod cli;
+pub mod export;
+pub mod fit;
 pub mod forecast;
 pub mod ingest;
 pub mod insights;

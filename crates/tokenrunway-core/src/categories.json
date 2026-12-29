@@ -23,11 +23,11 @@
     "spike": "discovery", "explore": "discovery"
   },
   "tools": {
-    "edit": ["edit", "write", "multiedit", "notebookedit", "apply_patch", "patch", "str_replace_based_edit_tool", "create_file", "replace"],
-    "read": ["read", "grep", "glob", "ls", "list", "notebookread", "read_file", "list_dir", "grep_files", "codebase_search", "view"],
-    "web": ["webfetch", "websearch", "web_search", "web_fetch", "fetch"],
-    "shell": ["bash", "shell", "exec_command", "local_shell", "exec", "unified_exec", "container.exec", "run_terminal_cmd"],
-    "todo": ["todowrite", "todoread", "update_plan", "taskcreate", "taskupdate"],
+    "edit": ["edit", "write", "multiedit", "notebookedit", "apply_patch", "patch", "str_replace_based_edit_tool", "create_file", "replace", "write_file", "write_to_file", "replace_in_file", "apply_diff", "editor", "editedexistingfile", "newfilecreated", "applieddiff", "insertcontent", "searchandreplace"],
+    "read": ["read", "grep", "glob", "ls", "list", "notebookread", "read_file", "list_dir", "grep_files", "codebase_search", "view", "read_many_files", "search_file_content", "grep_search", "list_directory", "readfile", "read_files", "listfilestoplevel", "listfilesrecursive", "searchfiles", "codebasesearch", "search_codebase"],
+    "web": ["webfetch", "websearch", "web_search", "web_fetch", "fetch", "google_web_search", "fetch_web_content"],
+    "shell": ["bash", "shell", "exec_command", "local_shell", "exec", "unified_exec", "container.exec", "run_terminal_cmd", "run_shell_command", "execute_command", "run_commands"],
+    "todo": ["todowrite", "todoread", "update_plan", "taskcreate", "taskupdate", "write_todos", "updatetodolist"],
     "plan": ["exitplanmode", "enterplanmode"]
   },
   "commands": {

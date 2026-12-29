@@ -48,7 +48,26 @@ pub struct AppState {
     pub omlx: Mutex<Option<LocalServer>>,
     /// Which price table is in use (prices.rs)
     pub prices: Mutex<tokenrunway_core::view::PriceStatus>,
+    /// What each window's history says, by (account, window), worked out again each hour
+    learned: Mutex<HashMap<(String, String), Learned>>,
 }
+
+/// What past cycles of one window show.
+#[derive(Clone)]
+struct Learned {
+    /// The hour and prices it was worked out with
+    key: (i64, String),
+    profile: Option<Arc<forecast::Profile>>,
+    /// Past cycles added up: the work done in them, and the % of the window it took
+    spend: f64,
+    pct: f64,
+}
+
+/// How far back cycles are looked at to learn what 1% of a window is worth, and how many.
+const CYCLES_MS: i64 = 60 * 24 * 3_600_000;
+const CYCLES: usize = 8;
+/// A cycle used less than this says little about it.
+const MIN_CYCLE_PCT: f64 = 5.0;
 
 #[derive(Default)]
 pub struct LocalProbe {
@@ -72,6 +91,7 @@ impl AppState {
         let accounts = Accounts::load(&data_dir);
         let detected = allowance::detect(&ctx.home, &accounts.list);
         // Before activity.db opens, so stored costs are priced with the newest table we have.
+        tokenrunway_core::pricing::set_user(&settings.user_prices, settings.use_reported_cost);
         let prices = crate::prices::startup(&data_dir, settings.fetch_prices);
         Self {
             update: Mutex::new(None),
@@ -91,6 +111,7 @@ impl AppState {
             local: Mutex::new(LocalProbe::default()),
             omlx: Mutex::new(None),
             prices: Mutex::new(prices),
+            learned: Mutex::new(HashMap::new()),
             data_dir,
         }
     }
@@ -118,6 +139,35 @@ impl AppState {
         now - self.last_activity.load(Ordering::Relaxed) < 5 * 60_000
     }
 
+    /// What a window's past weeks and cycles show. `spend` prices the work in [from, to).
+    fn learn(&self, account: &str, window: &str, length: Option<i64>, now: i64, spend: &dyn Fn(i64, i64) -> f64) -> Learned {
+        let key = (now / 3_600_000, tokenrunway_core::pricing::version());
+        let id = (account.to_string(), window.to_string());
+        if let Some(l) = self.learned.lock().unwrap().get(&id).filter(|l| l.key == key) {
+            return l.clone();
+        }
+        let weeks = forecast::PROFILE_WEEKS as i64 * 7 * 24 * 3_600_000;
+        // Shorter windows go by the recent pace alone (forecast.rs).
+        let profile = length
+            .filter(|l| *l > forecast::PROFILE_MIN_MS)
+            .and_then(|_| forecast::Profile::learn(&self.snaps.history(account, window, now - weeks), now, &chrono::Local))
+            .map(Arc::new);
+        let mut l = Learned { key, profile, spend: 0.0, pct: 0.0 };
+        if let Some(length) = length {
+            let past = self.snaps.cycles(account, window, now - CYCLES_MS);
+            for (reset, used) in past.into_iter().rev().filter(|(r, u)| *r <= now && *u * 100.0 >= MIN_CYCLE_PCT).take(CYCLES) {
+                let cost = spend(reset - length, reset);
+                // Nothing in the logs: it was used from somewhere else, or before they start.
+                if cost > 0.0 {
+                    l.spend += cost;
+                    l.pct += used * 100.0;
+                }
+            }
+        }
+        self.learned.lock().unwrap().insert(id, l.clone());
+        l
+    }
+
     /// Every account's card, most urgent first.
     pub fn account_views(&self, now: i64) -> Vec<tokenrunway_core::view::AccountView> {
         let th = Thresholds::from(&*self.settings.lock().unwrap());
@@ -132,10 +182,21 @@ impl AppState {
             .map(|(a, shared)| {
                 let l = live.get(&a.id).cloned().unwrap_or_default();
                 let history = |w: &str| self.snaps.history(&a.id, w, now - forecast::LOOKBACK_MS - 60_000);
-                let mut v = allowance::account_view(a, &l, &history, &th, now);
                 // What this cycle's work would cost at API prices, from the account's own agent.
                 let harnesses = tokenrunway_core::insights::subscription_harnesses(if a.method == "cli" { &a.provider } else { "" });
+                let lengths: HashMap<&str, Option<i64>> =
+                    l.last.iter().flat_map(|r| &r.windows).map(|w| (w.id.as_str(), w.length_ms)).collect();
+                let learn = |w: &str| {
+                    let model = w.strip_prefix("weekly-").filter(|_| a.provider == "anthropic");
+                    let logins = shared.then_some(&a.logins[..]);
+                    self.learn(&a.id, w, lengths.get(w).copied().flatten(), now, &|from, to| match self.stats.get() {
+                        Some(s) if !harnesses.is_empty() => s.spend_between(from, to, harnesses, model, logins),
+                        _ => 0.0,
+                    })
+                };
+                let mut v = allowance::account_view_learned(a, &l, &history, &|w| learn(w).profile, &th, now);
                 if let (Some(stats), false) = (self.stats.get(), harnesses.is_empty()) {
+                    v.pool = stats.pool(harnesses, shared.then_some(&a.logins[..]), now);
                     for w in &mut v.windows {
                         // A model's own window (Claude's "weekly-opus") counts that model's work.
                         let model = w.id.strip_prefix("weekly-").filter(|_| a.provider == "anthropic");
@@ -146,6 +207,8 @@ impl AppState {
                             w.left_usd = left_estimate(w.cycle_spend, w.pct);
                             w.left_estimate = w.left_usd.is_some();
                         }
+                        let past = learn(&w.id);
+                        w.usd_per_pct = usd_per_pct(w.cycle_spend, w.pct, past.spend, past.pct);
                     }
                 }
                 v
@@ -164,6 +227,16 @@ fn left_estimate(cycle_spend: Option<f64>, pct: f64) -> Option<f64> {
         Some(s) if s > 0.0 && pct >= 5.0 => Some(s * (100.0 - pct) / pct),
         _ => None,
     }
+}
+
+/// Dollars of work 1% of a window holds, from past cycles and this one together.
+fn usd_per_pct(cycle_spend: Option<f64>, pct: f64, past_spend: f64, past_pct: f64) -> Option<f64> {
+    let (now_spend, now_pct) = match cycle_spend {
+        Some(s) if s > 0.0 && pct >= MIN_CYCLE_PCT => (s, pct),
+        _ => (0.0, 0.0),
+    };
+    let p = past_pct + now_pct;
+    (p > 0.0).then(|| (past_spend + now_spend) / p)
 }
 
 #[cfg(target_os = "macos")]
@@ -186,7 +259,11 @@ pub fn app_view(app: &AppHandle) -> AppView {
     let rattleboard_key = crate::board::has_key(app, &settings.rattleboard);
     let prices = st.prices.lock().unwrap().clone();
     let omlx = st.omlx.lock().unwrap().clone();
+    let spend_today = st.stats.get().map(|s| s.spend_today(now));
+    let spend_month = st.stats.get().map(|s| s.spend_month(now));
     AppView {
+        spend_outlook: st.stats.get().and_then(|s| s.spend_outlook(spend_today?, spend_month?, now)),
+        agent_override_until: tokenrunway_core::agent::read_override(&st.data_dir).filter(|u| *u > now),
         version: env!("CARGO_PKG_VERSION").into(),
         os: OS.into(),
         update: crate::updates::available(app),
@@ -199,8 +276,8 @@ pub fn app_view(app: &AppHandle) -> AppView {
         settings,
         rattleboard_status: crate::board::status(app),
         rattleboard_key,
-        spend_today: st.stats.get().map(|s| s.spend_today(now)),
-        spend_month: st.stats.get().map(|s| s.spend_month(now)),
+        spend_today,
+        spend_month,
         hot: st.stats.get().map(|s| s.hot_sessions(now)).unwrap_or_default(),
         local: local_server(&st, now),
         omlx,
@@ -260,4 +337,16 @@ pub fn broadcast(app: &AppHandle) {
     st.save_alerts();
     crate::notify::show(app, &fired);
     crate::board::on_alerts(app, &fired, &view.accounts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learns_what_a_percent_is_worth() {
+        assert_eq!(usd_per_pct(Some(10.0), 20.0, 30.0, 60.0), Some(0.5));
+        assert_eq!(usd_per_pct(Some(0.1), 1.0, 30.0, 60.0), Some(0.5), "too early in this cycle to count it");
+        assert_eq!(usd_per_pct(None, 50.0, 0.0, 0.0), None);
+    }
 }

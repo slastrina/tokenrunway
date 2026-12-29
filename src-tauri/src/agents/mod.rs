@@ -4,12 +4,12 @@
 //! file is kept next to it. The config edits themselves are in `harness` (with `jsonc`).
 
 pub mod harness;
-// Shared with Rattleboard as is; its array edits (for alert hooks) aren't used here.
+// Shared with Rattleboard as is.
 #[allow(dead_code)]
 pub mod jsonc;
 
 use crate::state::AppState;
-use harness::{Change, Env, Launch, State};
+use harness::{Change, Env, Launch, Part, State, Want};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
@@ -65,7 +65,12 @@ pub struct HarnessView {
     name: &'static str,
     installed: bool,
     connected: bool,
+    /// It has skills, and ours is installed
     skill: bool,
+    skill_on: bool,
+    /// It can be held to the pause point (Claude Code's hook), and is
+    enforce: bool,
+    enforce_on: bool,
     watches: &'static str,
     config: String,
     note: &'static str,
@@ -89,7 +94,10 @@ pub fn agents_list() -> AgentsView {
             name: h.name,
             installed: h.installed(),
             connected: harness::connected(h),
-            skill: h.has(harness::Part::Skill),
+            skill: h.has(Part::Skill),
+            skill_on: harness::on(h, Part::Skill),
+            enforce: h.has(Part::Enforce),
+            enforce_on: harness::on(h, Part::Enforce),
             watches: h.watches,
             config: h.mcp_file.to_string_lossy().to_string(),
             note: h.note,
@@ -124,16 +132,17 @@ fn fingerprint(changes: &[Change]) -> String {
     format!("{:016x}", h.finish())
 }
 
-fn plan_for(app: &AppHandle, id: &str, connect: bool) -> Result<Vec<Change>, String> {
+fn plan_for(app: &AppHandle, id: &str, part: Part, on: bool) -> Result<Vec<Change>, String> {
     let hs = harness::all(&Env::system(), &launch());
     let h = hs.iter().find(|h| h.id == id).ok_or("Unknown agent app")?;
-    harness::plan(h, connect, &load_state(app))
+    harness::plan(h, Want::switch(part, on), &load_state(app))
 }
 
-/// What connecting (or disconnecting) would change, file by file.
+/// What a switch would change, file by file. `part`: "mcp" (connect or disconnect), "skill" or
+/// "enforce".
 #[tauri::command]
-pub fn agents_preview(app: AppHandle, id: String, connect: bool) -> Result<Preview, String> {
-    let changes = plan_for(&app, &id, connect)?;
+pub fn agents_preview(app: AppHandle, id: String, part: Part, on: bool) -> Result<Preview, String> {
+    let changes = plan_for(&app, &id, part, on)?;
     let files = changes
         .iter()
         .map(|c| FilePreview {
@@ -159,8 +168,8 @@ fn backup(path: &std::path::Path) -> Result<(), String> {
 /// Makes the changes the preview showed, after backing up each file it edits. If any file
 /// changed since the preview, nothing is written and the preview has to be looked at again.
 #[tauri::command]
-pub fn agents_apply(app: AppHandle, id: String, connect: bool, token: String) -> Result<AgentsView, String> {
-    let changes = plan_for(&app, &id, connect)?;
+pub fn agents_apply(app: AppHandle, id: String, part: Part, on: bool, token: String) -> Result<AgentsView, String> {
+    let changes = plan_for(&app, &id, part, on)?;
     if fingerprint(&changes) != token {
         return Err("A file changed since the preview. Look it over again, then confirm.".into());
     }

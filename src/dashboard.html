@@ -19,6 +19,8 @@
     <div class="seg" role="radiogroup" aria-label="Range" id="period"></div>
     <div class="seg" role="radiogroup" aria-label="Group by" id="group"></div>
     <button class="pick" id="account" aria-haspopup="menu" aria-expanded="false"><span id="account-l">All accounts</span><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+    <button class="pick" id="export" aria-haspopup="menu" aria-expanded="false" title="Save this range and these filters to Downloads"><span id="export-l">Export</span></button>
+    <span class="vh" id="say" role="status"></span>
   </header>
 
   <div class="body" id="body">
@@ -41,7 +43,7 @@
         <div class="ph pad"><h2 class="flex">Sessions</h2><span class="muted" id="sess-n"></span></div>
         <div class="tablewrap">
           <table>
-            <thead><tr><th scope="col">Started</th><th scope="col">Harness</th><th scope="col">Project</th><th scope="col">Model</th><th scope="col">Kind</th><th scope="col" class="r">Time</th><th scope="col" class="r">Tokens</th><th scope="col" class="r">Cost</th></tr></thead>
+            <thead><tr><th scope="col">Started</th><th scope="col">Harness</th><th scope="col">Project</th><th scope="col">Model</th><th scope="col">Kind</th><th scope="col" class="r">Time</th><th scope="col" class="r">Tokens</th><th scope="col" class="r cost">Cost</th></tr></thead>
             <tbody id="sessions"></tbody>
           </table>
         </div>

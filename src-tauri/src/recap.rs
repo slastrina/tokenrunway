@@ -1,7 +1,8 @@
 //! The weekly recap notification (`Stats::recap` in tokenrunway-core's insights.rs): once a
 //! week, the first time the app is running on or after Monday 09:00 local, when last week had any
 //! work. The week it was sent for is kept in recap.json, so restarting doesn't repeat it.
-//! Settings → Notifications → Weekly recap turns it off; pausing notifications holds it.
+//! Settings → Notifications → Weekly recap turns it off; pausing notifications and quiet
+//! hours hold it.
 
 use crate::state::AppState;
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike, Weekday};
@@ -35,15 +36,16 @@ pub fn tick(app: &AppHandle) {
     if sent.week == week {
         return;
     }
-    let (on, paused) = {
+    let (on, held, cost) = {
         let s = st.settings.lock().unwrap();
-        (s.insights.weekly_recap, s.paused_until > tokenrunway_core::now_ms())
+        let now = tokenrunway_core::now_ms();
+        (s.insights.weekly_recap, s.paused_until > now || s.quiet_at(now), s.show_api_cost)
     };
-    if !on || paused {
+    if !on || held {
         return;
     }
     let Some(stats) = crate::activity::stats(app) else { return };
-    if let Some(r) = stats.recap(tokenrunway_core::now_ms()) {
+    if let Some(r) = stats.recap(tokenrunway_core::now_ms()).map(|r| if cost { r } else { r.in_tokens() }) {
         crate::debug(&format!("recap: {} — {}", r.title, r.body));
         let _ = app.notification().builder().title(&r.title).body(&r.body).show();
     }

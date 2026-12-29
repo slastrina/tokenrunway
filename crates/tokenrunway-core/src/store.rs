@@ -195,6 +195,13 @@ impl Store {
         Self::init(conn)
     }
 
+    pub fn open_read_only(path: &Path) -> Result<Self, String> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags).map_err(|e| format!("open {}: {e}", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).ok();
+        Ok(Self { conn })
+    }
+
     /// For queries that live next to the feature using them (live.rs).
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
@@ -240,7 +247,8 @@ impl Store {
         {
             let mut q = tx
                 .prepare(
-                    "SELECT key, model, fast, input, output, cache_read, cache_write_5m, cache_write_1h FROM events WHERE cost_usd IS NULL",
+                    "SELECT key, model, fast, input, output, cache_read, cache_write_5m, cache_write_1h, cost_actual
+                     FROM events WHERE cost_usd IS NULL",
                 )
                 .map_err(|e| e.to_string())?;
             let rows: Vec<(String, f64)> = q
@@ -254,7 +262,7 @@ impl Store {
                         reasoning: 0,
                     };
                     let model: String = r.get(1)?;
-                    Ok((r.get(0)?, pricing::cost(&model, &t, r.get::<_, i64>(2)? != 0)))
+                    Ok((r.get(0)?, pricing::cost_or_reported(&model, &t, r.get::<_, i64>(2)? != 0, r.get(8)?)))
                 })
                 .map_err(|e| e.to_string())?
                 .collect::<Result<_, _>>()
@@ -407,7 +415,7 @@ impl Store {
                         t.cache_write_5m as i64,
                         t.cache_write_1h as i64,
                         t.reasoning as i64,
-                        pricing::cost(&ev.model, t, ev.fast),
+                        pricing::cost_or_reported(&ev.model, t, ev.fast, ev.cost_actual),
                         ev.cost_actual,
                         ev.account,
                         scope,

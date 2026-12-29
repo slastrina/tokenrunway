@@ -9,6 +9,7 @@
 use crate::forecast;
 use crate::view::{AccountState, AppView, HarnessView, StatsView, Status};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// The app's bundle identifier; Tauri's app data folder is `<data dir>/<identifier>`.
@@ -41,6 +42,9 @@ pub struct StatusFile {
     pub spend_today: Option<f64>,
     /// Agents pause at this % left (Settings → Agents; agent.rs); None from an older app
     pub agent_pause_left: Option<f64>,
+    /// Not written by the app: whoever reads the file adds the user's "keep going" (agent.rs)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_override_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -70,6 +74,8 @@ pub struct StatusAccount {
     pub problem: Option<String>,
     pub updated_at: Option<i64>,
     pub windows: Vec<StatusWindow>,
+    /// Sessions sharing this plan when the app wrote it
+    pub pool: Option<crate::view::Pool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -85,6 +91,8 @@ pub struct StatusWindow {
     pub out_at: Option<i64>,
     pub status: Status,
     pub forecast: String,
+    /// Dollars of work 1% of it holds, for "will it fit?"
+    pub usd_per_pct: Option<f64>,
 }
 
 impl StatusFile {
@@ -126,12 +134,15 @@ impl StatusFile {
                             out_at: w.out_at,
                             status: w.status,
                             forecast: w.forecast.clone(),
+                            usd_per_pct: w.usd_per_pct,
                         })
                         .collect(),
+                    pool: a.pool.clone(),
                 })
                 .collect(),
             spend_today: v.spend_today,
             agent_pause_left: Some(v.settings.agent_pause_left),
+            agent_override_until: None,
         }
     }
 
@@ -539,7 +550,12 @@ Commands:
   statusline        One short line for a shell prompt or Claude Code's status line
   today [--json]    Today's spend by harness, model and project
   guard [options]   Exit 0 if it's safe to start work, 1 if a window is over the limit
-  --mcp             An MCP server for AI agents: check_runway and wait_for_reset
+  fit [options]     Whether a task is likely to fit what's left, from similar past sessions
+  continue [time]   Let agents go past your pause point for a while (1h if not said; 30m, 2h,
+                    up to 24h), or `continue off` to end that
+  export [options]  Your sessions or daily totals as CSV or JSON
+  hook              Claude Code's PreToolUse hook (Settings → Agents → Hold tool calls)
+  --mcp             An MCP server for AI agents: check_runway, wait_for_reset and will_it_fit
                     (Settings → Agents connects your agent apps to it)
   --help            This help
   --version         The version
@@ -556,14 +572,62 @@ guard options:
   Exit codes: 0 go, 1 over the limit, 2 bad options, 3 can't tell (the app isn't running or
   nothing matches).
 
+fit options:
+  --project <name>    Sessions in this project (default: the current folder's)
+  --kind <kind>       build, bugfix, discovery, refactor, test, review, docs, ops, planning, chat
+  --provider <name>   Only this plan: anthropic, openai, gemini
+  --json              As JSON
+  Exit codes: 0 fits or tight, 1 probably won't fit, 2 bad options, 3 can't tell.
+
+export options:
+  --what <what>       sessions (default) or days, as CSV; json for both
+  --period <period>   today, 7d, 30d (default), 90d or lifetime
+
 With no command, it opens the app. Allowances come from the running app; spend comes from
 your agents' local logs. Set NO_COLOR to turn colours off.
 ";
+
+/// `--name value` or `--name=value` pairs for a command that takes only the named ones.
+pub fn options<'a>(args: impl IntoIterator<Item = &'a str>, names: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut out = HashMap::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let (name, inline) = a.split_once('=').map(|(n, v)| (n, Some(v))).unwrap_or((a, None));
+        let Some(known) = name.strip_prefix("--").filter(|n| names.contains(n)) else { return Err(format!("unknown option {a}")) };
+        let v = inline.or_else(|| it.next()).ok_or(format!("{name} needs a value"))?;
+        out.insert(known.to_string(), v.to_string());
+    }
+    Ok(out)
+}
+
+/// "30m", "2h", "90" (minutes) or "off" → minutes, up to a day.
+pub fn minutes(s: &str) -> Option<u32> {
+    let s = s.trim().to_ascii_lowercase();
+    if s == "off" {
+        return Some(0);
+    }
+    let (n, per) = match (s.strip_suffix('h'), s.strip_suffix('m')) {
+        (Some(n), _) => (n, 60.0),
+        (_, Some(n)) => (n, 1.0),
+        _ => (s.as_str(), 1.0),
+    };
+    let m = n.parse::<f64>().ok()? * per;
+    (1.0..=crate::agent::MAX_OVERRIDE_MINUTES as f64).contains(&m).then_some(m.round() as u32)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::view::{AccountView, HarnessRow, Ranked, Summary, TokenTotals, WindowView};
+
+    #[test]
+    fn reads_options_and_times() {
+        let o = options(["--kind", "bugfix", "--project=app"], &["kind", "project"]).unwrap();
+        assert_eq!((o["kind"].as_str(), o["project"].as_str()), ("bugfix", "app"));
+        assert!(options(["--nope", "x"], &["kind"]).is_err() && options(["--kind"], &["kind"]).is_err());
+        assert_eq!(["1h", "30m", "90", "1.5h", "off"].map(minutes), [Some(60), Some(30), Some(90), Some(90), Some(0)]);
+        assert_eq!(["", "25h", "-1h", "soon"].map(minutes), [None; 4]);
+    }
 
     const NOW: i64 = 1_792_807_612_967;
     const H: i64 = 3_600_000;

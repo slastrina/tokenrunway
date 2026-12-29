@@ -27,6 +27,8 @@ pub enum Harness {
     GeminiCli,
     Antigravity,
     Cline,
+    Roo,
+    Kilo,
     Cursor,
     /// LM Studio's local server (its server logs)
     Lmstudio,

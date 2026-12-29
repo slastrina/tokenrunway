@@ -1,20 +1,28 @@
 //! Agent runway (SPEC.md §6.7): AI agents (Claude Code, Codex, …) ask Tokenrunway whether to keep
 //! working, and pause until a limit resets when the allowance falls to the user's pause point.
 //!
-//! `tokenrunway --mcp` is a stdio MCP server (JSON-RPC 2.0, one message per line) with two
-//! tools: `check_runway` (continue, pause or unknown, from the app's `status.json`) and
+//! `tokenrunway --mcp` is a stdio MCP server (JSON-RPC 2.0, one message per line) with three
+//! tools: `check_runway` (continue, pause or unknown, from the app's `status.json`),
 //! `wait_for_reset` (blocks until the pause is over, or up to a few minutes, so a long wait is a
-//! few calls the agent repeats). Only windows that reset count: a balance with no reset never
-//! pauses an agent. The tools only read the status file; they never see a login or a key.
+//! few calls the agent repeats) and `will_it_fit` (fit.rs). Only windows that reset count: a
+//! balance with no reset never pauses an agent. The tools only read the status file and the
+//! costs in activity.db; they never see a login or a key.
+//!
+//! Those rely on the agent doing as it's told. For Claude Code there's also `tokenrunway hook`, a
+//! PreToolUse hook the user can switch on: at the pause point it refuses tool calls (`hook`). It
+//! only ever blocks on a fresh reading that says pause; anything else lets the call through. The
+//! user can lift the pause for a while (`set_override`), which every one of these follows.
 //!
 //! The skill (`skills/tokenrunway/SKILL.md`) and the server's instructions tell the agent when
 //! to check and how to pause. Settings → Agents installs both (src-tauri/src/agents).
 
 use crate::cli::{self, StatusFile};
+use crate::fit::{self, FitQuery, Similar};
 use crate::forecast;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +37,74 @@ pub const MAX_WAIT_MINUTES: u64 = 55;
 /// How often a wait re-reads the status file.
 const POLL: Duration = Duration::from_secs(60);
 
+/// The user's "let agents keep going", in the app's data folder: `{"until": <ms>}`.
+pub const OVERRIDE_FILE: &str = "agent-override.json";
+/// The longest one lasts.
+pub const MAX_OVERRIDE_MINUTES: u32 = 24 * 60;
+
+/// Until when agents may go past the pause point, if the user said so.
+pub fn read_override(dir: &Path) -> Option<i64> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(OVERRIDE_FILE)).ok()?).ok()?;
+    v["until"].as_i64()
+}
+
+/// Lets agents keep going for `minutes`, or ends that (0). Returns until when.
+pub fn set_override(dir: &Path, minutes: u32, now: i64) -> Result<Option<i64>, String> {
+    let file = dir.join(OVERRIDE_FILE);
+    if minutes == 0 {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+            _ => Ok(None),
+        };
+    }
+    let until = now + minutes.min(MAX_OVERRIDE_MINUTES) as i64 * 60_000;
+    std::fs::write(&file, json!({ "until": until }).to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(Some(until))
+}
+
+/// The app's status as it last wrote it, with the user's override.
+pub fn read_status(dir: &Path) -> Option<StatusFile> {
+    let mut s: StatusFile = serde_json::from_str(&std::fs::read_to_string(dir.join(cli::STATUS_FILE)).ok()?).ok()?;
+    s.agent_override_until = read_override(dir);
+    Some(s)
+}
+
+/// The harnesses that spend these providers' plans; empty for any.
+pub fn harnesses_for(providers: &[String]) -> Vec<&'static str> {
+    providers.iter().flat_map(|p| crate::insights::subscription_harnesses(p)).copied().collect()
+}
+
+/// `tokenrunway hook`: Claude Code's PreToolUse hook. `input` is the call it's about to make; the
+/// answer is what to print, or None to let it through. Only the tool's name is looked at.
+pub fn hook(input: &str, status: Option<&StatusFile>, providers: &[String], now: i64) -> Option<Value> {
+    let tool = serde_json::from_str::<Value>(input).ok()?["tool_name"].as_str()?.to_string();
+    // Waiting, asking the user, and noting where it got to are how an agent pauses.
+    if tool.starts_with("mcp__tokenrunway__") || matches!(tool.as_str(), "AskUserQuestion" | "TodoWrite" | "TaskUpdate" | "ToolSearch") {
+        return None;
+    }
+    let r = check(status, providers, now);
+    if r.action != Action::Pause {
+        return None;
+    }
+    let what: Vec<String> = r
+        .windows
+        .iter()
+        .filter(|w| w.pausing)
+        .map(|w| format!("{} {} has {:.0}% left (resets in {})", w.account, w.window, w.left_pct, w.resets_in.as_deref().unwrap_or("?")))
+        .collect();
+    let reason = format!(
+        "Tokenrunway is holding tool calls: {}, and the user pauses agents at {:.0}%. Tell the user where you got to, then call the \
+         tokenrunway wait_for_reset tool until it says continue, and pick up from here. Don't look for a way around this. If the user \
+         wants you to keep going now, they can choose Keep going in Tokenrunway → Settings → Agents, or run `tokenrunway continue 1h` \
+         in their own terminal.",
+        what.join("; "),
+        r.pause_at_left_pct
+    );
+    Some(json!({
+        "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason }
+    }))
+}
+
 /// The versions that start with `initialize`, newest first (as Rattleboard's server).
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// The stateless versions: no `initialize`; each request names its version in `params._meta`.
@@ -39,7 +115,8 @@ pub const INSTRUCTIONS: &str = "Tokenrunway watches the user's AI plan limits (5
 Call check_runway before a multi-step task and again between major steps (every 10-20 tool calls). If it says \"pause\": \
 finish the edit in progress so nothing is left broken, tell the user in a line which limit is low and when it resets, \
 then call wait_for_reset, again and again while it says \"pause\", and resume the task when it says \"continue\". \
-\"unknown\" means keep working. If the user tells you to keep going or stop waiting, do what they say.";
+\"unknown\" means keep working. If the user tells you to keep going or stop waiting, do what they say. \
+Before a big task, will_it_fit estimates whether it fits what's left.";
 
 /// The providers an agent app's own plan comes from, by its MCP client name ("claude-code").
 /// Empty: any account counts (an app that can use any provider, or one we don't know).
@@ -155,6 +232,15 @@ pub fn check(status: Option<&StatusFile>, providers: &[String], now: i64) -> Run
             None,
         );
     }
+    let lifted = s.agent_override_until.filter(|u| *u > now);
+    if let Some(until) = lifted.filter(|_| windows.iter().any(|w| w.pausing)) {
+        let msg = format!(
+            "Continue: a limit is at the pause point, but the user said to keep going until {}. Check again then.",
+            forecast::when(until, now)
+        );
+        let windows = windows.into_iter().map(|w| RunwayWindow { pausing: false, ..w }).collect();
+        return done(Action::Continue, msg, windows, None);
+    }
     let pausing: Vec<&RunwayWindow> = windows.iter().filter(|w| w.pausing).collect();
     if let Some(resume_at) = pausing.iter().filter_map(|w| w.resets_at).max() {
         let what = pausing
@@ -172,7 +258,7 @@ pub fn check(status: Option<&StatusFile>, providers: &[String], now: i64) -> Run
         return done(Action::Pause, msg, windows, Some(resume_at));
     }
     let tight = windows.iter().min_by(|a, b| a.left_pct.total_cmp(&b.left_pct)).expect("not empty");
-    let msg = if pause_left > 0.0 {
+    let mut msg = if pause_left > 0.0 {
         format!(
             "Continue: the tightest is {} {} with {:.0}% left (pauses at {pause_left:.0}%).",
             tight.account, tight.window, tight.left_pct
@@ -180,6 +266,9 @@ pub fn check(status: Option<&StatusFile>, providers: &[String], now: i64) -> Run
     } else {
         format!("Continue: pausing is off. The tightest is {} {} with {:.0}% left.", tight.account, tight.window, tight.left_pct)
     };
+    for (a, p) in mine.iter().filter_map(|a| Some((a, a.pool.as_ref()?))) {
+        msg += &format!(" {}: {}", a.name, p.line());
+    }
     done(Action::Continue, msg, windows, None)
 }
 
@@ -238,6 +327,24 @@ pub fn tools() -> Value {
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "will_it_fit",
+            "title": "Estimate whether a task fits",
+            "description": "Whether a task is likely to finish inside what's left of the plan's limits, judged from what similar past sessions used. Returns verdict fits, tight, wont_fit or unknown, a one-line message, and each window's room against a typical and a big session. Call it before starting a big task, or when the user asks whether something will fit. It's an estimate: on tight or wont_fit, tell the user and suggest splitting the task or starting after the reset, then do what they choose.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["build", "bugfix", "discovery", "refactor", "test", "review", "docs", "ops", "planning", "chat"],
+                        "description": "What sort of work the task mostly is"
+                    },
+                    "project": { "type": "string", "description": "The repository's folder name; the current folder's if left out" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }
     ])
 }
@@ -280,8 +387,12 @@ impl ServeOpts {
     }
 }
 
-/// Where the server reads the status, the time and how it sleeps (tests replace them).
+type ReadSimilar = dyn Fn(&[&str], &FitQuery, i64) -> Similar + Send + Sync;
+
+/// Where the server reads the status, past sessions and the time, and how it sleeps (tests replace
+/// them).
 pub struct Env {
+    pub similar: Box<ReadSimilar>,
     pub read: Box<dyn Fn() -> Option<StatusFile> + Send + Sync>,
     pub now: Box<dyn Fn() -> i64 + Send + Sync>,
     pub sleep: Box<dyn Fn(Duration) + Send + Sync>,
@@ -290,14 +401,25 @@ pub struct Env {
 impl Env {
     pub fn system() -> Self {
         Self {
-            read: Box::new(|| {
-                let dir = cli::data_dir()?;
-                serde_json::from_str(&std::fs::read_to_string(dir.join(cli::STATUS_FILE)).ok()?).ok()
-            }),
+            similar: Box::new(|harnesses, q, now| similar_here(harnesses, q.clone(), now)),
+            read: Box::new(|| read_status(&cli::data_dir()?)),
             now: Box::new(crate::now_ms),
             sleep: Box::new(std::thread::sleep),
         }
     }
+}
+
+/// Past sessions from the app's activity.db, for the current folder's project if none is named.
+pub fn similar_here(harnesses: &[&str], mut q: FitQuery, now: i64) -> Similar {
+    if q.project.as_deref().is_none_or(|p| p.trim().is_empty()) {
+        q.project = std::env::current_dir().ok().map(|d| crate::ingest::ProjectNames::new().name(&d.to_string_lossy()));
+    }
+    cli::data_dir()
+        .map(|d| d.join("activity.db"))
+        .filter(|p| p.is_file())
+        .and_then(|p| crate::stats::Stats::open_read_only(&p).ok())
+        .map(|s| s.similar(harnesses, &q, now))
+        .unwrap_or_default()
 }
 
 /// One stdio connection: who the client is, from `initialize`.
@@ -342,10 +464,18 @@ impl Server {
         per_call.or(known.as_deref()).map(providers_for_client).unwrap_or_default()
     }
 
-    fn call(&self, name: &str, args: &Map<String, Value>, params: &Value) -> Result<Runway, String> {
+    fn call(&self, name: &str, args: &Map<String, Value>, params: &Value) -> Result<(String, Value), String> {
         let providers = self.providers(params);
+        let runway = |r: Runway| (r.message.clone(), serde_json::to_value(&r).unwrap_or_default());
         match name {
-            "check_runway" => Ok(check((self.env.read)().as_ref(), &providers, (self.env.now)())),
+            "will_it_fit" => {
+                let q: FitQuery = serde_json::from_value(Value::Object(args.clone())).map_err(|_| "kind and project must be text")?;
+                let now = (self.env.now)();
+                let similar = (self.env.similar)(&harnesses_for(&providers), &q, now);
+                let f = fit::estimate(&similar, (self.env.read)().as_ref(), &providers, now);
+                Ok((f.message.clone(), serde_json::to_value(&f).unwrap_or_default()))
+            }
+            "check_runway" => Ok(runway(check((self.env.read)().as_ref(), &providers, (self.env.now)()))),
             "wait_for_reset" => {
                 let minutes = match args.get("max_minutes") {
                     None | Some(Value::Null) => self.opts.wait_minutes.unwrap_or(DEFAULT_WAIT_MINUTES),
@@ -355,7 +485,7 @@ impl Server {
                         .ok_or("max_minutes must be a whole number of minutes")?
                         .min(MAX_WAIT_MINUTES as f64) as u64,
                 };
-                Ok(wait(&*self.env.read, &providers, Duration::from_secs(minutes * 60), &*self.env.now, &*self.env.sleep))
+                Ok(runway(wait(&*self.env.read, &providers, Duration::from_secs(minutes * 60), &*self.env.now, &*self.env.sleep)))
             }
             _ => Err(format!("Unknown tool {name}")),
         }
@@ -437,9 +567,8 @@ impl Server {
                     Some(_) => return rpc_error(id, -32602, "arguments must be an object"),
                 };
                 let result = match self.call(name, args, params) {
-                    Ok(r) => {
-                        let structured = serde_json::to_value(&r).unwrap_or_default();
-                        let text = format!("{}\n\n{}", r.message, serde_json::to_string_pretty(&structured).unwrap_or_default());
+                    Ok((message, structured)) => {
+                        let text = format!("{message}\n\n{}", serde_json::to_string_pretty(&structured).unwrap_or_default());
                         json!({ "content": [{ "type": "text", "text": text }], "structuredContent": structured, "isError": false })
                     }
                     Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
@@ -557,6 +686,45 @@ mod tests {
     }
 
     #[test]
+    fn the_user_can_lift_the_pause() {
+        let anth = vec!["anthropic".to_string()];
+        let mut s = status(None, 95.0, NOW);
+        s.agent_override_until = Some(NOW + H);
+        let r = check(Some(&s), &anth, NOW);
+        assert_eq!(r.action, Action::Continue);
+        assert!(r.message.contains("the user said to keep going"), "{}", r.message);
+        s.agent_override_until = Some(NOW - 1);
+        assert_eq!(check(Some(&s), &anth, NOW).action, Action::Pause);
+        let dir = std::env::temp_dir().join(format!("tr-override-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_override(&dir), None);
+        assert_eq!(set_override(&dir, 60, NOW), Ok(Some(NOW + H)));
+        assert_eq!(read_override(&dir), Some(NOW + H));
+        assert_eq!(set_override(&dir, 0, NOW), Ok(None));
+        assert_eq!((set_override(&dir, 0, NOW), read_override(&dir)), (Ok(None), None));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_hook_blocks_only_a_real_pause() {
+        let anth = vec!["anthropic".to_string()];
+        let call =
+            |tool: &str| json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": { "command": "ls" } }).to_string();
+        let low = status(None, 95.0, NOW);
+        let out = hook(&call("Bash"), Some(&low), &anth, NOW).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(why.contains("5-hour has 5% left (resets in 1h 0m)") && why.contains("tokenrunway continue 1h"), "{why}");
+        assert_eq!(hook(&call("mcp__tokenrunway__wait_for_reset"), Some(&low), &anth, NOW), None, "it has to be able to wait");
+        // Room left, no app, an old reading, another plan, something unreadable: let it through.
+        assert_eq!(hook(&call("Bash"), Some(&status(None, 50.0, NOW)), &anth, NOW), None);
+        assert_eq!(hook(&call("Bash"), None, &anth, NOW), None);
+        assert_eq!(hook(&call("Bash"), Some(&status(None, 95.0, NOW - H)), &anth, NOW), None);
+        assert_eq!(hook(&call("Bash"), Some(&low), &["openai".to_string()], NOW), None);
+        assert_eq!(hook("{", Some(&low), &anth, NOW), None);
+    }
+
+    #[test]
     fn waits_for_the_reset() {
         let clock = Arc::new(AtomicI64::new(NOW));
         let (c1, c2, c3) = (clock.clone(), clock.clone(), clock.clone());
@@ -582,13 +750,32 @@ mod tests {
 
     #[test]
     fn speaks_mcp() {
-        let env = Env { read: Box::new(|| Some(status(None, 95.0, NOW))), now: Box::new(|| NOW), sleep: Box::new(|_| {}) };
+        let similar = Similar { costs: vec![1.0; 6], what: "Bug fix sessions in app".into() };
+        let env = Env {
+            similar: Box::new(move |h, q, _| {
+                if h == ["claude-code"] && q.kind.as_deref() == Some("bugfix") {
+                    similar.clone()
+                } else {
+                    Similar::default()
+                }
+            }),
+            read: Box::new(|| Some(status(None, 95.0, NOW))),
+            now: Box::new(|| NOW),
+            sleep: Box::new(|_| {}),
+        };
         let s = Server::new(ServeOpts::default(), env);
         let r = s.handle(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}})).unwrap();
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert!(s.handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         let r = s.handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 3);
+        let r = s
+            .handle(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "will_it_fit", "arguments": {"kind": "bugfix"}}}))
+            .unwrap();
+        assert_eq!(
+            (&r["result"]["structuredContent"]["sessions"], &r["result"]["structuredContent"]["verdict"]),
+            (&json!(6), &json!("unknown"))
+        );
         // Claude Code's own accounts: Anthropic.
         let r = s.handle(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "check_runway"}})).unwrap();
         assert_eq!(r["result"]["structuredContent"]["action"], "pause");

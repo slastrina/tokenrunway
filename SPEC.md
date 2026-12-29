@@ -123,9 +123,12 @@ whether or not AWS access is set up. If your laptop has no AWS console/API acces
 | opencode | `~/.local/share/opencode/opencode.db` (SQLite; older: `storage/message/**.json`) | Tokens and the cost opencode itself works out, per message; provider/model id |
 | Antigravity | Per-conversation SQLite databases in Antigravity CLI, app and IDE directories under `~/.gemini` or `GEMINI_CLI_HOME` | Main generation token counts, recorded model and timestamp, conversation ID and workspace when present. The reader can recover timestamps from matching steps and works independently of the allowance login. |
 | LM Studio | `~/.lmstudio/server-logs/YYYY-MM/YYYY-MM-DD.N.log` (+ `LMSTUDIO_HOME`; 0.2: `~/.cache/lm-studio/server-logs`) | llama.cpp's per-request `print_timing` (prompt eval = new input tokens, eval = output) and `release` (`n_tokens` − both = the reused prefix, a cache read); the model from `[INFO][<model id>]` tags or the `load_model` path, carried across rotated parts and days. Local, so always free (`lmstudio/<id>`, never priced) and filed under the project "LM Studio". The MLX engine logs no token counts for streamed requests, so those aren't counted. Prompt text in DEBUG lines is never kept |
-| Gemini CLI | `~/.gemini/tmp/*/` chats/telemetry | Tokens per turn when telemetry is on |
-| Cline / Roo Code / Kilo | VS Code `globalStorage/<ext>/tasks/*/ui_messages.json` | `api_req_started` entries carry tokens + cost |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` (older: `.json`; subagents in `chats/<parent>/`) | Each model message's `tokens` (`input` is the whole prompt, so `cached` is taken off; `thoughts` are added to output), model, tool calls. A message is re-written as it changes, so the last copy counts; rewound ones still do |
+| Cline / Roo Code / Kilo Code (extension) | `globalStorage/<ext>/tasks/*/ui_messages.json` in VS Code, Insiders, VSCodium, Cursor, Windsurf and Antigravity | `api_req_started` carries tokens and cost. `tokensIn` leaves cached prompt out in Cline and includes it in Roo and Kilo. Folder and model come from the task's other files |
+| Cline (newer sessions) | `~/.cline/data/sessions/<id>/*.messages.json` (+ `CLINE_DIR`, `CLINE_DATA_DIR`, `CLINE_SESSION_DATA_DIR`) | `metrics` and `modelInfo` per assistant message; `inputTokens` includes the cache |
+| Kilo (current) | `~/.local/share/kilo/kilo.db` | Built on opencode, so its reader is used |
 | Cursor | none locally → allowance plane only | |
+| | | *The Gemini CLI, Cline, Roo and Kilo formats are from those projects' source (December 2026), not yet checked against real logs.* |
 | Others (Goose, Amp, Aider, Continue…) | community parsers (§10) | |
 
 The ingesters are **incremental and idempotent**. Each one keeps a cursor per file (path, inode,
@@ -190,7 +193,11 @@ is available it becomes `Update available: v0.2.0 →` (§11).
 For deeper analysis: stacked area of tokens/cost per day by model, harness or category; a calendar
 heatmap; a table of sessions (date, harness, project, model, tokens, cost, category, duration);
 burn-down per window with the forecast cone; and a reset calendar showing upcoming resets across
-accounts. Filters: account, harness, model, project, category, date range. Export as CSV/JSON.
+accounts. Filters: account, harness, model, project, category, date range.
+
+**Export** (`export_data`, `export.rs`) writes what's on show to Downloads and reveals it: every
+session in the range (the table stops at 200) or daily totals as CSV, or both as JSON. It has names,
+counts and costs, never prompts. A name that starts like a formula gets an apostrophe in CSV.
 
 **Session drill-down** (`get_session { harness, sessionId }`, `Stats::session`): clicking a row in
 the sessions table (or Enter on it) opens a panel over the right of the dashboard with the whole
@@ -240,17 +247,23 @@ any window, tray icon or single-instance check starts (src-tauri/src/cli.rs; for
   loop that can't see its allowance shouldn't assume room; `--allow-unknown` makes it 0. Bad
   options are exit 2. `-v` prints the check on success; `--json` prints the decision, the message
   and every window checked. Logic and parsing: `cli::guard`, `cli::GuardOpts`.
+- `tokenrunway fit [--project P] [--kind K] [--provider P] [--json]`: will it fit (§10.7). Exit 0 fits
+  or tight, 1 probably won't, 3 can't tell.
+- `tokenrunway continue [1h|30m|off]`: lets agents go past the pause point for a while (§6.7).
+- `tokenrunway export [--what sessions|days|json] [--period …]`: the dashboard's export, to stdout.
+- `tokenrunway hook --provider P`: Claude Code's PreToolUse hook (§6.7).
 - Allowances come from `status.json`, which the running app writes to its data folder on every
   state broadcast (accounts, windows, summary and today's spend; no settings, keys or cookies).
   Older than 10 minutes counts as stale and says so. Spend comes from `activity.db` (WAL, so safe
   beside the app); when the app isn't keeping it current, the command line reads the new log
-  lines itself first (inserts are idempotent).
+  lines itself first (inserts are idempotent), with the user's prices. While the app runs, it opens
+  the database read-only, so it can't re-price what the app stored.
 - Where it lives: Homebrew links it (`binary` in the cask); the `.deb` puts it in `/usr/bin`; on
   Windows it's `tokenrunway.exe` in the install folder (it attaches to the calling console); the
   AppImage takes the same arguments.
 
 ### 6.7 Agents pause at the user's limit (agent.rs, src-tauri/src/agents)
-- `tokenrunway --mcp` is a stdio MCP server (the same protocol handling as Rattleboard's) with two
+- `tokenrunway --mcp` is a stdio MCP server (the same protocol handling as Rattleboard's) with three
   read-only tools. `check_runway` answers `continue`, `pause` or `unknown`, from `status.json`.
   `wait_for_reset` blocks, re-reading every minute, until the pause is over, or for up to
   `--wait-minutes` (default 9, max 55); the agent repeats it until it says `continue`.
@@ -264,8 +277,19 @@ any window, tray icon or single-instance check starts (src-tauri/src/cli.rs; for
 - The server's `instructions` and the skill (`skills/tokenrunway/SKILL.md`, embedded) tell the
   agent to check before and between major steps. On `pause`, it finishes the edit in progress,
   tells the user once, waits, then resumes.
-- Settings → Agents connects Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and opencode. It
-  writes the MCP entry and the skill, previews every file change and asks for Confirm, and backs up
+- `will_it_fit { kind, project }` estimates whether a task fits what's left (§10.7). `check_runway`
+  also says when several sessions share the plan.
+- **Held to it** (Claude Code, off by default): the tools rely on the agent doing as it's told, so
+  *Hold tool calls* adds a PreToolUse hook (`tokenrunway hook`) that refuses tool calls at the pause
+  point, with the reason and what to do. It lets through Tokenrunway's own tools, questions to the
+  user and todo lists. It only blocks on a fresh reading that says pause: no app, a stale file or
+  any error lets the call go ahead.
+- **Keep going**: Settings → Agents → *Keep going* (an hour) or `tokenrunway continue 1h` lifts the
+  pause, for the tools and the hook alike, until then (`agent-override.json` in the data folder; at
+  most a day). An agent held by the hook can't run it for itself.
+- Settings → Agents connects Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and opencode.
+  Connecting writes only the MCP entry; the skill and the hook are switches of their own (issue #1).
+  It previews every file change and asks for Confirm, and backs up
   edited files (`*.tokenrunway-backup-<time>`). Disconnecting takes out exactly what was added
   (`agents.json` remembers what it created). Codex and Gemini get a 56-minute tool timeout and
   55-minute waits; the others keep 9-minute waits, which is under their default timeouts. Skills
@@ -421,8 +445,11 @@ libnotify). Rules, per window and editable:
 - **In-app toasts**: every notification is also sent to the open windows (`tr://toast`) and shown
   for 8 seconds, so it isn't missed when system notifications are off. Settings → Notifications →
   *Send a test*.
-- Each rule fires once per window instance (the window id plus `resets_at`). Quiet hours, and
-  *Pause for 1 h / 2 h / until resumed* as in Rattleboard.
+- Each rule fires once per window instance (the window id plus `resets_at`). *Pause for
+  1 h / 2 h / until resumed* as in Rattleboard: what fires meanwhile is dropped.
+- **Quiet hours** (Settings → Notifications; off, 22:00 to 08:00 local) put notifications, the board's
+  alerts and the recap off instead: nothing counts as fired during them, so whatever still holds at
+  the end is said then, once. Resets in the night aren't mentioned.
 - Actions where the OS supports them: **Request more**, **Open**, **Snooze**.
 
 ### 8.4 Rattleboard
@@ -499,6 +526,18 @@ provider controls eligibility and handles any changes in the browser.
   table). Failing to fetch is silent apart from the line under the setting ("Using the prices
   built into this version · couldn't reach GitHub"); turning the setting off goes back to the
   bundled table.
+- The table holds the current text models of every provider with a public price list, plus retired ones old
+  sessions still name. It has one price per model, so a promotion or a peak rate isn't followed: DeepSeek is
+  at its off-peak price. Models people mostly run themselves (gpt-oss, Gemma, small Qwen) are left out, since
+  opencode gives a local model the same id as a hosted one. An entry's `verify` says what is uncertain.
+- **The user's own prices** (Settings → Prices, `userPrices`; issue #1): input, output, cache read and
+  cache write per million tokens for a model id. They win over the bundled and fetched tables and
+  re-price past sessions; `pricing::version()` includes them.
+- **No price anywhere**: the cost the harness reported is used when it gave one (`useReportedCost`, on
+  by default), and the Stats tab says so. Otherwise the call counts as $0, and Stats names the model,
+  cloud or third-party, with *Set a price*.
+- **Show API-equivalent cost** (`showApiCost`, on by default): off, the popover, dashboard and recap
+  rank and draw by tokens. Spend goals and a `$` menubar label the user chose stay.
 
 ### 10.2 Periods
 Day / week (ISO, or a configurable start day) / month / lifetime, in local time; plus "this cycle"
@@ -513,14 +552,22 @@ per window (from the previous reset to the next).
   Then `t_out = t + (1-u)/r`. We show *On track* if `t_out ≥ R`, otherwise the run-out time and the
   margin. A cone (P25–P75) comes from the profile's spread. Until there are 2 weeks of history,
   only (a) is used, and the chip says "rough".
-- **As built**: the recent rate (least squares over the last 90 min, at least 15 min of readings)
+- **As built, without a profile**: the recent rate (least squares over the last 90 min, at least 15 min of readings)
   is carried for the next 5 hours only (`RECENT_HOLDS_MS`); beyond that the slower of it and the
   window's average pace so far. A working session's pace carried across a whole week said "out on
   Monday" at 2% used. Before the average pace is trusted (10% of the window elapsed) a long window
   gets no projection to the reset, only a run-out within the next 5 hours. A 5-hour window is
   all "next 5 hours", so it's unchanged.
+- **As built, with a profile** (`Profile`): for windows longer than a day, once 2 of the last 4 weeks
+  have readings in 24 or more of their hours. What each hour of the week used (use across a gap over
+  6 h is left out) is averaged. The recent rate fades into that over about 2 h, and it's scaled by how
+  this cycle compares with usual so far (½ to 2×). The cone is the P25–P75 of the run-outs that each
+  past week's own shape gives. The dashboard's burn-down draws ±20% until there's a profile.
+  Shorter windows stay on the recent rate: averages say little about the next few hours.
 - **Spend projection**: month-to-date + Σ over the remaining days of (weekday-weighted daily
-  median), shown as month-end, next-30-days and year-to-date at that run rate.
+  median), shown as month-end, next-30-days and year-to-date at that run rate. As built
+  (`live::outlook`): medians over the last 56 days, days off included, per weekday once there are 3
+  of it, from a week of history. Month-end sits under the monthly goal; all three are in Stats.
 - Backtests: unit tests replay recorded snapshot series and assert the error stays within bounds.
 
 ### 10.4 Work categories (`categorise.rs`)
@@ -603,6 +650,18 @@ earlier sessions can't be told apart.
   Google AI Pro/Ultra); Team, Enterprise and Business seats need one in Settings (account →
   Plan price). Several accounts of one provider are added together, since the logs don't say
   which account a session used.
+
+### 10.7 Shared plans and "will it fit?" (`live::pool`, `fit.rs`)
+- **Shared plan**: when two or more sessions of a plan's own harness made calls in the last 10
+  minutes, the account's card lists them with their share of the last 20 minutes' cost (tokens where
+  nothing has a price), the fastest first. Alerts and `check_runway` name the fastest.
+- **Will it fit?** (Stats, `tokenrunway fit`, the `will_it_fit` tool): similar sessions from the last
+  60 days, by kind and project, then kind, then project, then all, whichever first has 5. Their
+  median and 80th-percentile cost become shares of each window through what 1% of it has been worth
+  (this cycle and up to 8 past ones, each at least 5% used). Both under what's left before the pause
+  point: *fits*; only the median: *tight*; neither: *won't fit*. The tightest window decides. Too
+  little history is *can't tell*, never a yes. Use the logs don't show (claude.ai in a browser) makes
+  a percent look worth less, so the estimate errs on the careful side.
 
 ## 11. Updates and changelog (same as Rattleboard)
 - `tokenrunway-core::update` checks `api.github.com/repos/slastrina/tokenrunway/releases/latest` about

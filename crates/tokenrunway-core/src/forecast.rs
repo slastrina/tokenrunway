@@ -1,6 +1,7 @@
 //! Forecasts (SPEC.md §10.3): at the pace of the recent readings, when does a window run out, and
-//! is that before it resets? This is the first, rate-only part; the hour-of-week profile comes
-//! once there's history to learn it from.
+//! is that before it resets? With two weeks of readings, what the same hours of past weeks used
+//! (`Profile`) takes over from the recent pace, so a quiet night or weekend isn't forecast as a
+//! working afternoon, and how much those weeks differ gives the run-out a range.
 //!
 //! `window_view` turns a reading plus its history into what the popover draws (pct, pace tick,
 //! projection, status and the forecast words), and `summary` picks the shortest runway.
@@ -8,7 +9,7 @@
 use crate::allowance::Money;
 use crate::model::WindowReading;
 use crate::view::{AccountView, Settings, Status, Summary, WindowView};
-use chrono::{Local, TimeZone};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 use serde::Serialize;
 
 /// Readings older than this don't count towards the pace.
@@ -156,12 +157,151 @@ pub fn recent_rate(history: &[WindowReading], resets_at: Option<i64>, now: i64) 
     rate(&normalised)
 }
 
+const HOUR: i64 = 60 * MIN;
+const WEEK: i64 = 7 * 24 * HOUR;
+/// Weeks a profile looks back, and the fewest it needs.
+pub const PROFILE_WEEKS: usize = 4;
+const MIN_WEEKS: usize = 2;
+/// A week counts when readings cover at least this many of its hours: fewer, and most of its use
+/// was never seen.
+const MIN_HOURS_SEEN: usize = 24;
+/// Windows no longer than this keep to the recent pace: it says more about the next few hours than
+/// what other weeks averaged at this time.
+pub const PROFILE_MIN_MS: i64 = 24 * HOUR;
+/// Use between two readings further apart than this can't be put down to an hour.
+const MAX_GAP: i64 = 6 * HOUR;
+/// The recent pace fades out over about this long as the profile takes over.
+const FADE_MS: f64 = 2.0 * 60.0 * 60.0 * 1000.0;
+
+/// How much of a window each hour of the week used, in each of the past weeks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profile {
+    /// Newest first; Monday 00:00 is hour 0
+    weeks: Vec<Vec<f64>>,
+}
+
+fn hour_of_week<Tz: TimeZone>(at: i64, tz: &Tz) -> usize {
+    tz.timestamp_millis_opt(at).earliest().map(|t| (t.weekday().num_days_from_monday() * 24 + t.hour()) as usize).unwrap_or(0)
+}
+
+impl Profile {
+    /// Learns from a window's readings over the last few weeks; None until two weeks are well covered.
+    pub fn learn<Tz: TimeZone>(readings: &[WindowReading], now: i64, tz: &Tz) -> Option<Self> {
+        let mut weeks = vec![vec![0.0; 168]; PROFILE_WEEKS];
+        let mut seen = vec![std::collections::HashSet::new(); PROFILE_WEEKS];
+        let week = |at: i64| usize::try_from((now - at).div_euclid(WEEK)).ok().filter(|w| *w < PROFILE_WEEKS);
+        for r in readings {
+            if let Some(w) = week(r.at) {
+                seen[w].insert(r.at / HOUR);
+            }
+        }
+        for p in readings.windows(2) {
+            let (a, b) = (&p[0], &p[1]);
+            let same = match (a.resets_at, b.resets_at) {
+                (Some(x), Some(y)) => (x - y).abs() <= 2 * MIN,
+                (None, None) => true,
+                _ => false,
+            };
+            // Across a reset, what's used now was all used since it.
+            let (from, used) = match a.resets_at {
+                _ if same => (a.at, b.used - a.used),
+                Some(reset) if reset < b.at => (reset.max(a.at), b.used),
+                _ => continue,
+            };
+            let span = b.at - from;
+            if used <= 0.0 || span <= 0 || span > MAX_GAP {
+                continue;
+            }
+            let mut t = from;
+            while t < b.at {
+                let end = (t.div_euclid(STEP) * STEP + STEP).min(b.at);
+                if let Some(w) = week(t) {
+                    weeks[w][hour_of_week(t, tz)] += used * (end - t) as f64 / span as f64;
+                }
+                t = end;
+            }
+        }
+        let weeks: Vec<Vec<f64>> = weeks.into_iter().zip(seen).filter(|(_, s)| s.len() >= MIN_HOURS_SEEN).map(|(w, _)| w).collect();
+        (weeks.len() >= MIN_WEEKS).then_some(Self { weeks })
+    }
+
+    fn mean(&self) -> Vec<f64> {
+        (0..168).map(|h| self.weeks.iter().map(|w| w[h]).sum::<f64>() / self.weeks.len() as f64).collect()
+    }
+}
+
+/// Half an hour: every time zone's hours start on one of these.
+const STEP: i64 = 30 * MIN;
+
+/// Follows a window from `now` to its reset: the recent pace (per ms) fading into what `week` used
+/// at those hours, times `scale`. Returns the share used at the reset, and when it reaches 1.
+fn walk<Tz: TimeZone>(used: f64, rate: Option<f64>, week: &[f64], scale: f64, now: i64, reset: i64, tz: &Tz) -> (f64, Option<i64>) {
+    let (mut t, mut u, mut out) = (now, used, None);
+    while t < reset {
+        let end = (t.div_euclid(STEP) * STEP + STEP).min(reset);
+        let usual = week[hour_of_week(t, tz)] * scale / HOUR as f64;
+        let r = match rate {
+            Some(r) => {
+                let near = (-((t - now) as f64) / FADE_MS).exp();
+                r * near + usual * (1.0 - near)
+            }
+            None => usual,
+        };
+        let more = r * (end - t) as f64;
+        if out.is_none() && u < 1.0 && u + more >= 1.0 {
+            out = Some(t + ((1.0 - u) / r).round() as i64);
+        }
+        u += more;
+        t = end;
+    }
+    (u, out.filter(|o| *o < reset))
+}
+
+/// The projection (% at reset), the run-out before it, and the range of run-outs.
+type Heading = (Option<f64>, Option<i64>, Option<(i64, i64)>);
+
+fn learned<Tz: TimeZone>(p: &Profile, used: f64, rate: Option<f64>, start: Option<(i64, i64)>, now: i64, reset: i64, tz: &Tz) -> Heading {
+    let mean = p.mean();
+    // This cycle may be running hotter or cooler than usual: carry that on, within reason, once
+    // there's enough of it to go by.
+    let scale = match start {
+        Some((s, l)) if (now - s) as f64 >= l as f64 * MIN_PACE / 100.0 => {
+            let usual = walk(0.0, None, &mean, 1.0, s, now, tz).0;
+            ((used + 0.1) / (usual + 0.1)).clamp(0.5, 2.0)
+        }
+        _ => 1.0,
+    };
+    let (at_reset, out) = walk(used, rate, &mean, scale, now, reset, tz);
+    let cone = out.map(|o| {
+        let mut outs: Vec<f64> = p.weeks.iter().map(|w| walk(used, rate, w, scale, now, reset, tz).1.unwrap_or(reset) as f64).collect();
+        outs.sort_by(f64::total_cmp);
+        let q = |q| crate::fit::quantile(&outs, q).round() as i64;
+        (q(0.25).min(o), q(0.75).max(o))
+    });
+    (Some(at_reset * 100.0), out.filter(|_| used < 1.0), cone.filter(|_| used < 1.0))
+}
+
 /// Everything the popover draws for one window, in local time.
 pub fn window_view(w: &WindowInput, history: &[WindowReading], now: i64, th: &Thresholds) -> WindowView {
     window_view_in(w, history, now, th, &Local)
 }
 
 pub fn window_view_in<Tz: TimeZone>(w: &WindowInput, history: &[WindowReading], now: i64, th: &Thresholds, tz: &Tz) -> WindowView
+where
+    Tz::Offset: std::fmt::Display,
+{
+    window_view_learned(w, history, None, now, th, tz)
+}
+
+/// `window_view`, with what past weeks used at the hours to come, where that's known.
+pub fn window_view_learned<Tz: TimeZone>(
+    w: &WindowInput,
+    history: &[WindowReading],
+    profile: Option<&Profile>,
+    now: i64,
+    th: &Thresholds,
+    tz: &Tz,
+) -> WindowView
 where
     Tz::Offset: std::fmt::Display,
 {
@@ -174,8 +314,9 @@ where
     let rate = recent_rate(history, w.resets_at, now).map(|r| r.max(0.0));
     let has_limit = w.money.is_none_or(|m| m.limit.is_some());
     // Projected % at reset, and the run-out time if that's before the reset.
-    let (proj, out_at) = match w.resets_at {
-        Some(reset) if has_limit && reset > now => {
+    let (proj, out_at, cone) = match (w.resets_at, profile.filter(|_| w.length_ms.is_some_and(|l| l > PROFILE_MIN_MS))) {
+        (Some(reset), Some(p)) if has_limit && reset > now => learned(p, w.used, rate, start, now, reset, tz),
+        (Some(reset), None) if has_limit && reset > now => {
             let left = (reset - now) as f64;
             // The window's average pace so far.
             let avg = start.and_then(|(s, _)| (pace? >= MIN_PACE && now > s).then(|| w.used / (now - s) as f64));
@@ -205,17 +346,17 @@ where
                         None
                     };
                     let out = to_out.filter(|t| w.used < 1.0 && *t < left).map(|t| now + t.round() as i64);
-                    (Some(proj), out)
+                    (Some(proj), out, None)
                 }
                 (Some(r1), None) => {
                     // Early in a long window: only a run-out within the next few hours is said.
                     let out = (w.used < 1.0 && r1 > 0.0 && (1.0 - w.used) / r1 <= near).then(|| now + ((1.0 - w.used) / r1).round() as i64);
-                    (None, out)
+                    (None, out, None)
                 }
-                _ => (None, None),
+                _ => (None, None, None),
             }
         }
-        _ => (None, None),
+        _ => (None, None, None),
     };
     let status = if pct >= 100.0 || pct >= th.crit_at || out_at.is_some() {
         Status::Crit
@@ -257,6 +398,8 @@ where
         status,
         forecast,
         out_at,
+        cone,
+        usd_per_pct: None,
         cycle_start: start.map(|(s, _)| s),
         cycle_spend: None,
         left_usd: w.money.and_then(|m| Some((m.limit? - m.used).max(0.0))),
@@ -353,6 +496,77 @@ mod tests {
 
     fn r(at_min: i64, used: f64, reset_min: Option<i64>) -> WindowReading {
         WindowReading { window: "5h".into(), used, limit: None, resets_at: reset_min.map(|m| m * MIN), at: at_min * MIN }
+    }
+
+    /// Readings every half hour for `weeks` weeks before `now` of a weekly window that only gets used
+    /// 09:00–17:00 on weekdays, `per_hour` of it an hour.
+    fn office_hours(now: i64, weeks: i64, per_hour: f64) -> Vec<WindowReading> {
+        let (mut out, mut used, mut reset) = (vec![], 0.0, 0);
+        let mut t = now - weeks * WEEK;
+        while t <= now {
+            // Resets each Monday 00:00 (the epoch was a Thursday).
+            let r = (t + 3 * 24 * HOUR).div_euclid(WEEK) * WEEK + WEEK - 3 * 24 * HOUR;
+            if r != reset {
+                (reset, used) = (r, 0.0);
+            }
+            out.push(WindowReading { window: "weekly".into(), used, limit: None, resets_at: Some(r), at: t });
+            let h = hour_of_week(t, &Utc);
+            if h < 120 && (9..17).contains(&(h % 24)) {
+                used += per_hour / 2.0;
+            }
+            t += 30 * MIN;
+        }
+        out
+    }
+
+    #[test]
+    fn a_quiet_night_isnt_a_working_afternoon() {
+        // A Tuesday, 16:30 UTC.
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 16, 30, 0).unwrap().timestamp_millis();
+        let h = office_hours(now, 4, 0.02);
+        let p = Profile::learn(&h, now, &Utc).unwrap();
+        assert_eq!(p.weeks.len(), 4);
+        assert!((p.mean()[9] - 0.02).abs() < 1e-6 && p.mean()[3] == 0.0, "Monday 09:00 and 03:00: {:?}", &p.mean()[..12]);
+        let last = h.last().unwrap();
+        let w = WindowInput {
+            id: "weekly",
+            label: "Weekly",
+            abs: None,
+            used: last.used,
+            resets_at: last.resets_at,
+            length_ms: Some(WEEK),
+            money: None,
+        };
+        // 40 working hours at 2%: 80% by the reset, however busy this afternoon is.
+        let v = window_view_learned(&w, &h, Some(&p), now, &Thresholds::default(), &Utc);
+        assert!((v.proj.unwrap() - 80.0).abs() < 5.0, "{:?}", v.proj);
+        assert_eq!((v.out_at, v.cone, v.status), (None, None, Status::Ok));
+        // At 3% an hour, 33 working hours: Friday morning, or late Thursday with this afternoon's pace
+        // carried a little past closing time. Never overnight, and every past week agrees.
+        let h = office_hours(now, 4, 0.03);
+        let p = Profile::learn(&h, now, &Utc).unwrap();
+        let v = window_view_learned(
+            &WindowInput { used: h.last().unwrap().used, ..w.clone() },
+            &h,
+            Some(&p),
+            now,
+            &Thresholds::default(),
+            &Utc,
+        );
+        let out = hour_of_week(v.out_at.unwrap(), &Utc);
+        assert!((72 + 15..72 + 17).contains(&out) || (96 + 9..96 + 11).contains(&out), "{out}");
+        let (a, b) = v.cone.unwrap();
+        assert!(a <= v.out_at.unwrap() && v.out_at.unwrap() <= b && b - a <= 2 * HOUR, "{}", (b - a) / MIN);
+    }
+
+    #[test]
+    fn a_profile_needs_two_covered_weeks() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 16, 30, 0).unwrap().timestamp_millis();
+        assert!(Profile::learn(&office_hours(now, 1, 0.02), now, &Utc).is_none());
+        assert!(Profile::learn(&office_hours(now, 2, 0.02), now, &Utc).is_some());
+        let sparse: Vec<_> = office_hours(now, 4, 0.02).into_iter().step_by(48).collect();
+        assert!(Profile::learn(&sparse, now, &Utc).is_none(), "one reading a day says little");
+        assert!(Profile::learn(&[], now, &Utc).is_none());
     }
 
     #[test]

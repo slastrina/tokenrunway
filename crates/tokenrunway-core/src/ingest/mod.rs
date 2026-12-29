@@ -7,15 +7,14 @@
 //! Readers are pure (no store access) so they can run without holding the database lock; the
 //! `stats::Stats` pass decides what to read and writes what they return.
 //!
-//! Not yet read, because there are no logs on the development machine to confirm the formats
-//! against (don't guess them):
-//! - TODO Gemini CLI: ~/.gemini/tmp/<project hash>/chats/*.json (and telemetry when enabled).
-//! - TODO Cline / Roo Code / Kilo: VS Code globalStorage/<extension>/tasks/*/ui_messages.json,
-//!   whose `api_req_started` entries carry tokens and cost.
+//! The Gemini CLI, Cline, Roo Code and Kilo readers follow those projects' source rather than real
+//! logs, as there were none on the development machine; their module notes say what was checked.
 
 pub mod antigravity;
 pub mod claude_code;
+pub mod cline;
 pub mod codex;
+pub mod gemini;
 pub mod lmstudio;
 pub mod opencode;
 
@@ -99,6 +98,16 @@ pub struct Roots {
     pub codex: Vec<PathBuf>,
     /// opencode data directories (holding opencode.db and/or storage/)
     pub opencode: Vec<PathBuf>,
+    /// Kilo's data directories: it's built on opencode, with its own kilo.db
+    pub kilo: Vec<PathBuf>,
+    /// Gemini CLI's `tmp` directories, holding each project's `chats`
+    pub gemini: Vec<PathBuf>,
+    /// `tasks` directories of the Cline, Roo Code and Kilo Code extensions
+    pub cline_tasks: Vec<PathBuf>,
+    pub roo_tasks: Vec<PathBuf>,
+    pub kilo_tasks: Vec<PathBuf>,
+    /// Cline's newer `sessions` directories
+    pub cline_sessions: Vec<PathBuf>,
     /// LM Studio `server-logs` directories
     pub lmstudio: Vec<PathBuf>,
     /// Antigravity directories containing per-conversation SQLite databases.
@@ -119,9 +128,25 @@ impl Roots {
         let codex_home = std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".codex"));
         let codex = vec![codex_home.join("sessions"), codex_home.join("archived_sessions")];
         let mut opencode = vec![home.join(".local").join("share").join("opencode")];
+        let mut kilo = vec![home.join(".local").join("share").join("kilo")];
         if let Some(d) = dirs::data_dir() {
             opencode.push(d.join("opencode"));
+            kilo.push(d.join("kilo"));
         }
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let cline_data = var("CLINE_DATA_DIR").unwrap_or_else(|| var("CLINE_DIR").unwrap_or_else(|| home.join(".cline")).join("data"));
+        let cline_sessions = vec![var("CLINE_SESSION_DATA_DIR").unwrap_or_else(|| cline_data.join("sessions"))];
+        // VS Code and the editors built on it keep an extension's files in the same place.
+        let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
+        let mut storage: Vec<PathBuf> = ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf", "Antigravity"]
+            .iter()
+            .map(|app| config.join(app).join("User").join("globalStorage"))
+            .collect();
+        storage.push(home.join(".vscode-server").join("data").join("User").join("globalStorage"));
+        let tasks = |ext: &str| storage.iter().map(|s| s.join(ext).join("tasks")).collect::<Vec<_>>();
+        let mut cline_tasks = tasks("saoudrizwan.claude-dev");
+        cline_tasks.push(cline_data.join("tasks"));
+        let (roo_tasks, kilo_tasks) = (tasks("rooveterinaryinc.roo-cline"), tasks("kilocode.kilo-code"));
         // LM Studio 0.3+ keeps everything in ~/.lmstudio on every platform (LMSTUDIO_HOME moves
         // it); 0.2 used ~/.cache/lm-studio.
         let mut lmstudio = Vec::new();
@@ -134,8 +159,11 @@ impl Roots {
         let antigravity = ["antigravity-cli/conversations", "antigravity", "antigravity/conversations", "antigravity-ide/conversations"]
             .map(|dir| gemini.join(dir))
             .to_vec();
-        let mut r = Self { claude, codex, opencode, lmstudio, antigravity };
-        for v in [&mut r.claude, &mut r.codex, &mut r.opencode, &mut r.lmstudio] {
+        // GEMINI_CLI_HOME stands in for the home folder, so its files are in `.gemini` under it.
+        let gemini = vec![gemini.join("tmp"), gemini.join(".gemini").join("tmp"), home.join(".cache").join(".gemini").join("tmp")];
+        let mut r =
+            Self { claude, codex, opencode, kilo, gemini, cline_tasks, roo_tasks, kilo_tasks, cline_sessions, lmstudio, antigravity };
+        for v in [&mut r.claude, &mut r.codex, &mut r.opencode, &mut r.kilo, &mut r.lmstudio] {
             let mut seen = std::collections::HashSet::new();
             v.retain(|p| seen.insert(p.clone()));
         }
@@ -148,6 +176,12 @@ impl Roots {
             .iter()
             .chain(&self.codex)
             .chain(&self.opencode)
+            .chain(&self.kilo)
+            .chain(&self.gemini)
+            .chain(&self.cline_tasks)
+            .chain(&self.roo_tasks)
+            .chain(&self.kilo_tasks)
+            .chain(&self.cline_sessions)
             .chain(&self.lmstudio)
             .chain(&self.antigravity)
             .filter(|p| p.is_dir())
@@ -308,6 +342,16 @@ impl ProjectNames {
 
 fn last_component(p: &Path) -> String {
     p.file_name().and_then(|n| n.to_str()).map(str::to_string).unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
+/// The text of a message's content: a string, one `{text}` part, or a list of them. Other parts
+/// (tool results, images) are left out.
+pub(crate) fn text_of(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(a) => a.iter().map(text_of).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n"),
+        o => o["text"].as_str().unwrap_or_default().to_string(),
+    }
 }
 
 /// Shell-ish text from a JSON value: a string, or an argv array joined with spaces.

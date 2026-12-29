@@ -29,6 +29,9 @@
     notifyThresholds: true, notifyProjection: true, notifyReset: false, pausedUntil: 0, requestAt: 85,
     admins: { 'acct-1': { name: 'Jordan Lee', email: 'jordan@iokig.com', slack: '@Jordan Lee', teams: '' } },
     myName: 'Sam', updateCheck: true, fetchPrices: true, startAtLogin: false,
+    // ?cost=off: API-equivalent cost hidden. ?own=1: a price of the user's own.
+    showApiCost: q.get('cost') !== 'off', useReportedCost: true, userPrices: q.get('own') ? { 'deepseek-v4': { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: null } } : {},
+    quietHours: { on: q.get('quiet') === 'on', from: '22:00', to: '08:00' },
     rattleboard: { ...rbDefault }, insights: { weeklyRecap: true, planPrices: { 'acct-1': 60 } },
   };
   const rbq = q.get('rb') || '';
@@ -36,6 +39,11 @@
 
   const claude = () => ({
     id: 'acct-1', provider: 'anthropic', name: 'Claude — work', plan: 'Enterprise', requestInProvider: true, mono: 'C', updatedAt: at(-12000), state: 'ok', problem: null, method: 'cli',
+    pool: { minutes: 20, sessions: [
+      { harness: 'Claude Code', harnessId: 'claude-code', sessionId: 's-hot', project: 'third-eye', cost: 18.2, tokens: 9.1e6, share: 62 },
+      { harness: 'Claude Code', harnessId: 'claude-code', sessionId: 's-2', project: 'rattleboard', cost: 7.3, tokens: 3.4e6, share: 25 },
+      { harness: 'Claude Code', harnessId: 'claude-code', sessionId: 's-3', project: 'tokenrunway', cost: 3.8, tokens: 1.9e6, share: 13 },
+    ] },
     windows: [
       { ...win('5h', '5-hour', '412k / 530k tokens', 78, 2 * H + 41 * M, 46, 130, 'crit', 'Out at 13:05, 1h 15m before reset', 1 * H + 26 * M), cycleSpend: 38.42 },
       { ...win('weekly', 'Weekly', null, 64, 2 * D + 21 * H, 59, 79, 'ok', 'On track'), cycleSpend: 412.6 },
@@ -107,7 +115,8 @@
   let app = {
     version: '0.1.0', os: q.get('os') === 'windows' ? 'windows' : 'mac', update: null, updateHow: 'install', loading: false,
     summary: { label: '1h 26m', status: 'crit', window: 'Claude — work · 5-hour', crit: 1, warn: 1, ok: 4 },
-    accounts: [claude(), chatgpt(), bedrock()], detected: [], settings, rattleboardStatus: null, rattleboardKey: false, spendToday: 58.4, spendMonth: 1412.6,
+    accounts: [claude(), chatgpt(), bedrock()], detected: [], settings, rattleboardStatus: null, rattleboardKey: false, spendToday: 58.4, spendMonth: 1412.6, agentOverrideUntil: q.get('override') ? now + 48 * M : null,
+    spendOutlook: { monthEnd: 1688.2, monthLastDay: (() => { const d = new Date(); const e = new Date(d.getFullYear(), d.getMonth() + 1, 0); return `${e.getFullYear()}-${String(e.getMonth() + 1).padStart(2, '0')}-${String(e.getDate()).padStart(2, '0')}`; })(), next30Days: 1540, yearToDate: 9820.4, days: 56 },
     hot: [{ harness: 'Claude Code', sessionId: 's-hot', project: 'third-eye', cost: 18.2, minutes: 20, ratio: 3.4, started: now - 52 * M }],
     tips: [
       { accountId: 'acct-1', windowId: 'weekly-opus', text: 'Weekly Opus is at 83% but Weekly is only at 64%: switch to Sonnet for routine work.' },
@@ -192,6 +201,8 @@
     });
     return {
       period, spendApi: 412.8 * f, spendActual: 46.2 * f, actualNote: 'Bedrock billed',
+      // ?unpriced=1: models with no price.
+      ...(q.get('unpriced') ? { unpriced: ['claude-opus-5-6'], noListPrice: ['minimax-m3', 'kimi-k3'], reportedCost: ['qwen4-max'] } : {}),
       tokens: { total: 48.2e6 * f, cache: 31.6e6 * f, input: 12.9e6 * f, output: 3.7e6 * f },
       daily,
       models: [['Opus 5.5', 248.1], ['Sonnet 5.5', 82.4], ['GPT-5 Codex', 61.9], ['Haiku 5.5', 12.0]].map(([name, c]) => ({ name, cost: c * f, tokens: Math.round(c * f * 1e5) })),
@@ -435,10 +446,19 @@
     take_dashboard_target: () => { const t = dashTarget; dashTarget = null; return t; },
     list_detected: () => detected,
     agents_list: () => ({ exe: '/Applications/Tokenrunway.app/Contents/MacOS/tokenrunway', warning: null, harnesses: [
-      { id: 'claude-code', name: 'Claude Code', installed: true, connected: q.get('agents') === 'on', skill: true, watches: 'Claude', config: '~/.claude.json', note: 'Start a new Claude Code session to pick it up.' },
+      { id: 'claude-code', name: 'Claude Code', installed: true, connected: q.get('agents') === 'on', skill: true, skillOn: false, enforce: true, enforceOn: q.get('agents') === 'on', watches: 'Claude', config: '~/.claude.json', note: 'Start a new Claude Code session to pick it up.' },
       { id: 'codex', name: 'Codex CLI', installed: true, connected: false, skill: true, watches: 'ChatGPT', config: '~/.codex/config.toml', note: 'Start a new Codex session to pick it up.' },
       { id: 'gemini', name: 'Gemini CLI', installed: false, connected: false, skill: true, watches: 'Gemini', config: '~/.gemini/settings.json', note: '' },
     ] }),
+    agents_override: ({ minutes }) => { app = { ...app, agentOverrideUntil: minutes ? Date.now() + minutes * M : null }; },
+    export_data: async ({ what, period }) => { await wait(400); return `tokenrunway-${what}-${period}.${what === 'json' ? 'json' : 'csv'}`; },
+    will_it_fit: async ({ kind, project }) => {
+      await wait(300);
+      if (project && !kind) return { verdict: 'unknown', message: "Can't tell yet: only 2 past sessions to go by.", sessions: 2, basedOn: '', windows: [] };
+      return kind === 'build'
+        ? { verdict: 'wont_fit', message: "Probably won't fit: Claude — work 5-hour has 12% to use, resets in 2h 41m. Build sessions in all projects usually take 21% of it, a big one 44% (38 sessions). Split the task, or start after the reset.", sessions: 38, windows: [] }
+        : { verdict: 'fits', message: 'Likely fits: Claude — work 5-hour has 12% to use, resets in 2h 41m. All recent sessions usually take 3% of it, a big one 9% (120 sessions).', sessions: 120, windows: [] };
+    },
     agents_preview: () => ({ token: 't', files: [{ path: '~/.codex/config.toml', action: 'edit', diff: ['  model = "gpt-6.2-sol"', '+ ', '+ [mcp_servers.tokenrunway]', '+ command = "/Applications/Tokenrunway.app/Contents/MacOS/tokenrunway"', '+ args = ["--mcp", "--provider", "openai", "--wait-minutes", "55"]', '+ tool_timeout_sec = 3360'] }, { path: '~/.agents/skills/tokenrunway/SKILL.md', action: 'create', diff: ['+ ---', '+ name: tokenrunway'] }] }),
     list_aws_profiles: () => ['iokig-prod', 'default'],
     add_account: async ({ provider, method, label, key }) => {

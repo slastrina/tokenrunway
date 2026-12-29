@@ -1,7 +1,8 @@
 //! The agent apps Settings → Agents can connect, where each keeps its config, and the exact
-//! edits connecting makes: the `tokenrunway --mcp` server entry, and the Tokenrunway skill where
-//! the app has skills. Ported from Rattleboard's Settings → Agents (same author), without its
-//! alert hooks.
+//! edits each switch makes: connecting adds the `tokenrunway --mcp` server entry; the Tokenrunway
+//! skill, where the app has skills, and Claude Code's hook that holds tool calls at the pause
+//! point are each the user's own choice on top. Ported from Rattleboard's Settings → Agents
+//! (same author).
 //!
 //! `plan` works out each file's text after a change without touching anything, so the popover
 //! can show a preview first. Every edit is targeted (see `jsonc`; Codex's TOML goes through
@@ -9,7 +10,8 @@
 //! what connecting put in, including any containers it had to create.
 //!
 //! Config formats (as Rattleboard, checked against each app's documentation):
-//! - Claude Code: ~/.claude.json "mcpServers" (user scope); skills in ~/.claude/skills.
+//! - Claude Code: ~/.claude.json "mcpServers" (user scope); skills in ~/.claude/skills;
+//!   hooks in ~/.claude/settings.json "hooks"."PreToolUse".
 //! - Codex CLI: $CODEX_HOME/config.toml [mcp_servers.<name>] with `tool_timeout_sec`; skills in
 //!   ~/.agents/skills.
 //! - Gemini CLI: ~/.gemini/settings.json "mcpServers" with "timeout" (ms); ~/.gemini/skills.
@@ -112,6 +114,8 @@ fn mcp_args(provider: Option<&str>, wait: u64) -> Vec<String> {
 enum Piece {
     /// Object member `key` of the object at `at`
     Member { at: Vec<String>, key: String, value: J },
+    /// An item of the array at `at`, recognised by `is_ours`
+    Item { at: Vec<String>, value: J },
     /// [mcp_servers.tokenrunway] in Codex's config.toml
     TomlServer { argv: Vec<String>, tool_timeout_sec: i64 },
     /// A file of our own (the skill)
@@ -123,6 +127,64 @@ enum Piece {
 pub enum Part {
     Mcp,
     Skill,
+    /// Claude Code's hook that refuses tool calls at the pause point (agent.rs `hook`)
+    Enforce,
+}
+
+/// What each part should be: there, gone, or (None) left as it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Want {
+    pub mcp: Option<bool>,
+    pub skill: Option<bool>,
+    pub enforce: Option<bool>,
+}
+
+impl Want {
+    /// One switch. Disconnecting takes the skill and the hook out too: without the tools, the first
+    /// has nothing to call and the second would leave the agent stuck.
+    pub fn switch(part: Part, on: bool) -> Self {
+        match (part, on) {
+            (Part::Mcp, false) => Self::all(false),
+            (Part::Mcp, true) => Self { mcp: Some(true), ..Default::default() },
+            (Part::Skill, _) => Self { skill: Some(on), ..Default::default() },
+            (Part::Enforce, true) => Self { mcp: Some(true), enforce: Some(true), ..Default::default() },
+            (Part::Enforce, false) => Self { enforce: Some(false), ..Default::default() },
+        }
+    }
+
+    pub fn all(on: bool) -> Self {
+        Self { mcp: Some(on), skill: Some(on), enforce: Some(on) }
+    }
+
+    fn of(&self, p: Part) -> Option<bool> {
+        match p {
+            Part::Mcp => self.mcp,
+            Part::Skill => self.skill,
+            Part::Enforce => self.enforce,
+        }
+    }
+}
+
+/// The hook entry that's ours: it runs this app's `hook` command.
+fn is_ours(v: &serde_json::Value) -> bool {
+    let s = v.to_string().to_lowercase();
+    s.contains("tokenrunway") && (s.contains(" hook --provider") || s.contains("\"hook\""))
+}
+
+/// Claude Code's PreToolUse entry. On macOS and Linux the command is a shell line, which every
+/// version runs; on Windows, where which shell runs it varies, the program and its arguments go
+/// separately so none does.
+fn enforce_hook(l: &Launch, os: Os) -> J {
+    let run = if os == Os::Windows {
+        vec![("command", J::s(l.exe.clone())), ("args", J::strs(&["hook", "--provider", "anthropic"]))]
+    } else {
+        let exe = l.exe.replace('\'', "'\\''");
+        vec![("command", J::s(format!("'{exe}' hook --provider anthropic")))]
+    };
+    let mut h = vec![("type", J::s("command"))];
+    h.extend(run);
+    h.push(("timeout", J::N(10)));
+    J::o(vec![("matcher", J::s("*")), ("hooks", J::A(vec![J::o(h)]))])
 }
 
 pub struct Harness {
@@ -225,6 +287,11 @@ pub fn all(env: &Env, l: &Launch) -> Vec<Harness> {
                     mcp("mcpServers", stdio_server(l, true, mcp_args(Some("anthropic"), DEFAULT_WAIT_MINUTES), vec![])),
                 ),
                 skill(env.claude_dir().join("skills")),
+                (
+                    Part::Enforce,
+                    env.claude_dir().join("settings.json"),
+                    Piece::Item { at: path(&["hooks", "PreToolUse"]), value: enforce_hook(l, env.os) },
+                ),
             ],
             watches: "Claude",
             note: "Start a new Claude Code session to pick it up.",
@@ -391,15 +458,19 @@ fn apply_toml(text: &str, file: &Path, piece: &Piece, want: bool, st: &mut FileS
     Ok(doc.to_string())
 }
 
-/// The changes that connect (`want`) or disconnect `h`. Files that wouldn't change are left out.
-pub fn plan(h: &Harness, want: bool, state: &State) -> Result<Vec<Change>, String> {
+/// The changes that give `h` the parts `w` wants. Files that wouldn't change are left out.
+pub fn plan(h: &Harness, w: Want, state: &State) -> Result<Vec<Change>, String> {
     let mut out = vec![];
     for file in h.files() {
         let key = file.to_string_lossy().to_string();
         let before = read(&file);
         let mut st = state.get(&key).cloned().unwrap_or_default();
-        let pieces: Vec<&(Part, PathBuf, Piece)> = h.pieces.iter().filter(|p| p.1 == file).collect();
-        if let Some((_, _, Piece::Own { contents })) = pieces.first().copied().filter(|p| matches!(p.2, Piece::Own { .. })) {
+        let pieces: Vec<(bool, &Piece)> = h.pieces.iter().filter(|p| p.1 == file).filter_map(|p| Some((w.of(p.0)?, &p.2))).collect();
+        if pieces.is_empty() {
+            continue;
+        }
+        let want = pieces.iter().any(|p| p.0);
+        if let Some((_, Piece::Own { contents })) = pieces.first() {
             let after = want.then(|| contents.clone());
             if after != before && !(after.is_none() && before.is_none()) {
                 out.push(Change { path: file.clone(), before, after, state: FileState::default(), own: true });
@@ -408,7 +479,7 @@ pub fn plan(h: &Harness, want: bool, state: &State) -> Result<Vec<Change>, Strin
         }
         let mut text = before.clone().unwrap_or_default();
         let toml = file.extension().is_some_and(|e| e == "toml");
-        for (_, _, piece) in &pieces {
+        for (want, piece) in pieces {
             let ctx = |e: String| format!("{}: {e}", file.display());
             text = match piece {
                 Piece::TomlServer { .. } => apply_toml(&text, &file, piece, want, &mut st)?,
@@ -419,6 +490,15 @@ pub fn plan(h: &Harness, want: bool, state: &State) -> Result<Vec<Change>, Strin
                         t
                     } else {
                         jsonc::remove_member(&text, at, key, &st.containers).map_err(ctx)?
+                    }
+                }
+                Piece::Item { at, value } => {
+                    if want {
+                        let (t, created) = jsonc::add_item(&text, at, value, &is_ours).map_err(ctx)?;
+                        st.containers.extend(created);
+                        t
+                    } else {
+                        jsonc::remove_items(&text, at, &is_ours, &st.containers).map_err(ctx)?
                     }
                 }
                 Piece::Own { .. } => unreachable!(),
@@ -455,7 +535,12 @@ pub fn plan(h: &Harness, want: bool, state: &State) -> Result<Vec<Change>, Strin
 
 /// Whether the MCP entry is in place now.
 pub fn connected(h: &Harness) -> bool {
-    h.pieces.iter().filter(|p| p.0 == Part::Mcp).any(|(_, file, piece)| {
+    on(h, Part::Mcp)
+}
+
+/// Whether a part is in place now.
+pub fn on(h: &Harness, part: Part) -> bool {
+    h.pieces.iter().filter(|p| p.0 == part).any(|(_, file, piece)| {
         let Some(text) = read(file) else { return false };
         match piece {
             Piece::Member { at, key, .. } => jsonc::parse(&text)
@@ -465,7 +550,12 @@ pub fn connected(h: &Harness) -> bool {
             Piece::TomlServer { .. } => {
                 toml_doc(&text, file).ok().is_some_and(|d| d.get("mcp_servers").and_then(|s| s.get(SERVER)).is_some())
             }
-            Piece::Own { .. } => false,
+            Piece::Item { at, .. } => jsonc::parse(&text)
+                .ok()
+                .map(|n| jsonc::value_of(&text, &n))
+                .and_then(|v| at.iter().try_fold(&v, |v, k| v.get(k)).and_then(|a| a.as_array()).map(|a| a.iter().any(is_ours)))
+                .unwrap_or(false),
+            Piece::Own { .. } => text.replace("\r\n", "\n").starts_with("---\nname: tokenrunway\n"),
         }
     })
 }
@@ -575,13 +665,13 @@ mod tests {
         let hs = all(env, &launch());
         let h = hs.iter().find(|h| h.id == id).unwrap();
         let mut st = State::new();
-        let c = plan(h, true, &st).unwrap();
+        let c = plan(h, Want::all(true), &st).unwrap();
         assert!(!c.is_empty());
         write(&c, &mut st);
         let on: Vec<(PathBuf, String)> = c.iter().filter_map(|ch| ch.after.clone().map(|a| (ch.path.clone(), a))).collect();
         assert!(connected(h), "{id} connected");
-        assert!(plan(h, true, &st).unwrap().is_empty(), "{id}: connecting twice changes nothing");
-        let c = plan(h, false, &st).unwrap();
+        assert!(plan(h, Want::all(true), &st).unwrap().is_empty(), "{id}: connecting twice changes nothing");
+        let c = plan(h, Want::all(false), &st).unwrap();
         write(&c, &mut st);
         assert!(!connected(h));
         for (rel, text) in fixtures {
@@ -608,6 +698,36 @@ mod tests {
         );
         assert_eq!(v["mcpServers"]["github"]["type"], "http");
         assert!(get("SKILL.md").starts_with("---\nname: tokenrunway\n"));
+    }
+
+    #[test]
+    fn each_part_is_its_own_choice() {
+        let (_t, env) = tmp("parts");
+        let mine = "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"PreToolUse\": [\n      { \"matcher\": \"Bash\", \"hooks\": [{ \"type\": \"command\", \"command\": \"check.sh\" }] }\n    ]\n  }\n}\n";
+        std::fs::create_dir_all(env.home.join(".claude")).unwrap();
+        let settings = env.home.join(".claude/settings.json");
+        std::fs::write(&settings, mine).unwrap();
+        let hs = all(&env, &launch());
+        let h = &hs[0];
+        let mut st = State::new();
+        let mut switch = |part, to| write(&plan(h, Want::switch(part, to), &st.clone()).unwrap(), &mut st);
+        let parts = || (on(h, Part::Mcp), on(h, Part::Skill), on(h, Part::Enforce));
+        switch(Part::Mcp, true);
+        assert_eq!(parts(), (true, false, false), "connecting adds only the server");
+        switch(Part::Skill, true);
+        switch(Part::Enforce, true);
+        assert_eq!(parts(), (true, true, true));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!((pre.len(), &pre[0]["matcher"]), (2, &serde_json::json!("Bash")));
+        assert_eq!(pre[1]["hooks"][0]["command"], format!("'{}' hook --provider anthropic", launch().exe));
+        switch(Part::Skill, false);
+        assert_eq!(parts(), (true, false, true));
+        switch(Part::Mcp, false);
+        assert_eq!(parts(), (false, false, false), "disconnecting takes the hook out too");
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), mine);
+        // Windows: no shell in between.
+        assert!(is_ours(&enforce_hook(&Launch { exe: r"C:\Apps\Tokenrunway\tokenrunway.exe".into() }, Os::Windows).to_value()));
     }
 
     #[test]
@@ -644,7 +764,7 @@ mod tests {
         let (_t, env) = tmp("broken");
         std::fs::write(env.home.join(".claude.json"), "{ not json").unwrap();
         let hs = all(&env, &launch());
-        assert!(plan(hs.iter().find(|h| h.id == "claude-code").unwrap(), true, &State::new()).is_err());
+        assert!(plan(hs.iter().find(|h| h.id == "claude-code").unwrap(), Want::all(true), &State::new()).is_err());
     }
 
     #[test]

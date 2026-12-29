@@ -89,6 +89,13 @@ pub fn setting_changed(app: &AppHandle, on: bool) {
     }
 }
 
+/// Settings → Prices: the user's own prices, or whether agents' own costs fill in, changed.
+pub fn user_changed(app: &AppHandle, s: &tokenrunway_core::view::Settings) {
+    pricing::set_user(&s.user_prices, s.use_reported_cost);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { reprice(&app).await });
+}
+
 /// Prices what's stored again with the table now in use, and tells the windows if that changed
 /// anything.
 async fn reprice(app: &AppHandle) {

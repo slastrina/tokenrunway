@@ -1,6 +1,6 @@
 ---
 name: tokenrunway
-description: Check the user's AI allowance with the tokenrunway MCP tools (check_runway, wait_for_reset) before and during long tasks, and pause until the limit resets when Tokenrunway says the allowance is nearly used up. Use it at the start of any multi-step task, every so often while one runs, and whenever the user asks how much allowance or runway is left.
+description: Check the user's AI allowance with the tokenrunway MCP tools (check_runway, wait_for_reset, will_it_fit) before and during long tasks, and pause until the limit resets when Tokenrunway says the allowance is nearly used up. Use it at the start of any multi-step task, every so often while one runs, and whenever the user asks how much allowance or runway is left.
 ---
 
 # Tokenrunway
@@ -28,6 +28,17 @@ Checking costs almost nothing. Don't skip it on long tasks.
   4. **Resume** the task where you left off. Briefly re-read your plan or todo list first.
 
 Waiting can take hours, or days for a weekly window. That's expected: the user set this up so their agents pause and pick up again by themselves. Say so once when you pause, and don't comment on every `wait_for_reset` call.
+
+## Before a big task
+
+`will_it_fit` estimates whether a task fits what's left, from similar past sessions. Pass the `kind` of work, and the `project` (the repository's folder name) if it isn't the current folder. Use it before a large task, or when the user asks whether something will fit.
+
+- **`fits`** or **`unknown`**: go ahead.
+- **`tight`** or **`wont_fit`**: tell the user in a line, and suggest splitting the task or starting after the reset. Then do what they choose. It's an estimate, not a limit.
+
+## If your tool calls are refused
+
+The user may have Tokenrunway hold tool calls at the pause point. The refusal says so. Tell the user where you got to, call `wait_for_reset` until it says `continue`, then pick up from there. Don't look for another way to do the work, and don't lift the pause yourself: `tokenrunway continue` is for the user to run.
 
 ## The user decides
 

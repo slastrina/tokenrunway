@@ -33,6 +33,9 @@
     // Settings → Agents: the agent apps, a preview waiting for Confirm, the last result
     ag: { data: null, preview: null, busy: false, msg: null },
     rb: { detect: null, link: '', addr: '', key: '', localLink: '', manual: false, busy: '', error: '', note: '' },
+    // Settings → Prices: the add/edit form (null when closed). Stats → Will it fit?
+    pr: null,
+    fit: { kind: '', project: '', busy: false, res: null },
     dirty: false,
   };
 
@@ -141,20 +144,28 @@
       + `${idBlock({ name: l.name, plan: 'Local' }, sub)}</div>${models}${today}</article>`;
   }
 
+  // Settings → Prices → Show API-equivalent cost. Off, everything is ranked and drawn in tokens.
+  const costShown = () => (S.settings || S.app?.settings || {}).showApiCost !== false;
+  // Whole dollars from $100, so two goals fit side by side.
+  const round$ = (x) => (x >= 100 ? '$' + Math.round(x).toLocaleString('en-US') : C.money(x));
+
   // Fast sessions, budget goals and "switch to save" tips, above the cards.
   function live(a) {
     const st = a.settings || {};
     let out = (a.hot || []).slice(0, 2).map((h) => `<div class="live hot" role="status">${ICON.flame()}<span class="msg"><b>Fast session in ${esc(h.project)}</b>`
-      + `<span>${esc(h.harness)} · ${C.money(h.cost)} in ${h.minutes} min${h.ratio ? ` · ${h.ratio < 10 ? h.ratio.toFixed(1) : Math.round(h.ratio)}× your usual pace` : ''}</span></span></div>`).join('');
+      + `<span>${esc(h.harness)}${costShown() ? ` · ${C.money(h.cost)} in ${h.minutes} min` : ` · last ${h.minutes} min`}${h.ratio ? ` · ${h.ratio < 10 ? h.ratio.toFixed(1) : Math.round(h.ratio)}× your usual pace` : ''}</span></span></div>`).join('');
     const goals = [['Today', st.budgetDaily, a.spendToday], ['This month', st.budgetMonthly, a.spendMonth]].filter(([, g, v]) => g > 0 && v != null);
     if (goals.length) {
       out += `<div class="goals">${goals.map(([label, g, v]) => {
         const pct = (v / g) * 100;
         const tone = pct >= 100 ? 'crit' : pct >= 80 ? 'warn' : 'ok';
-        // Whole dollars from $100, so two goals fit side by side.
-        const m = (x) => (x >= 100 ? '$' + Math.round(x).toLocaleString('en-US') : C.money(x));
+        const m = round$;
+        // Where the month is heading at the usual pace.
+        const o = label === 'This month' ? a.spendOutlook : null;
+        const over = o && o.monthEnd > g && pct < 100;
+        const ahead = o ? `<span class="go${over ? ' over' : ''}"${tipAttrs('At your usual pace', `${round$(o.monthEnd)} by ${C.dayMonth(C.isoDay(o.monthLastDay))}`, `From your last ${o.days} days, by weekday`)}>~${m(o.monthEnd)} by ${esc(C.dayMonth(C.isoDay(o.monthLastDay)))}</span>` : '';
         return `<div class="goal st-${tone}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(Math.min(pct, 100))}" aria-label="${esc(`${label}: ${C.money(v)} of the ${C.money(g)} goal`)}">${ring(pct)}`
-          + `<span class="gt"><span class="caps">${label}</span><span class="gv">${m(v)} <span>of ${m(g)}</span></span></span></div>`;
+          + `<span class="gt"><span class="caps">${label}</span><span class="gv">${m(v)} <span>of ${m(g)}</span></span>${ahead}</span></div>`;
       }).join('')}</div>`;
     }
     // The most urgent tip only; the rest ride along in their notifications.
@@ -182,7 +193,7 @@
         lines.push(`  ${w.label}: ${bits.join(', ')}`);
       }
     }
-    if (a.spendToday != null) lines.push('', `Today: ${C.money(a.spendToday)} API-equivalent${a.spendMonth != null ? ` · this month ${C.money(a.spendMonth)}` : ''}`);
+    if (a.spendToday != null && costShown()) lines.push('', `Today: ${C.money(a.spendToday)} API-equivalent${a.spendMonth != null ? ` · this month ${C.money(a.spendMonth)}` : ''}`);
     lines.push('', 'via Tokenrunway · iokig.com/tokenrunway');
     return lines.join('\n');
   }
@@ -239,7 +250,16 @@
     if (acc.state === 'broken') return brokenCard(acc);
     if (S.app.settings?.density === 'compact') return compactCard(acc);
     const wins = acc.windows.length ? acc.windows.map((w) => windowRow(acc, w)).join('') : `<p class="note">${esc(acc.note || 'No usage windows reported for this account yet.')}</p>`;
-    return `<article class="card" aria-label="${esc(acc.name)}"><div class="acct-h">${tile(acc.provider, acc.mono)}${idBlock(acc, updated(acc))}${cardActions(acc)}</div>${wins}${usageRequestAction(acc, acc.windows.some(wantsRequest))}</article>`;
+    return `<article class="card" aria-label="${esc(acc.name)}"><div class="acct-h">${tile(acc.provider, acc.mono)}${idBlock(acc, updated(acc))}${cardActions(acc)}</div>${wins}${poolNote(acc)}${usageRequestAction(acc, acc.windows.some(wantsRequest))}</article>`;
+  }
+
+  // Several sessions drawing on this plan at once, the fastest first.
+  function poolNote(acc) {
+    const p = acc.pool;
+    if (!p?.sessions?.length) return '';
+    const who = p.sessions.slice(0, 3).map((s, i) => `<span class="ps${i ? '' : ' top'}"><span class="n" title="${esc(`${s.harness} · ${s.project}`)}">${esc(s.project)}</span> ${Math.round(s.share)}%</span>`).join('');
+    const more = p.sessions.length > 3 ? `<span class="ps">+${p.sessions.length - 3}</span>` : '';
+    return `<div class="pool" aria-label="${esc(`${p.sessions.length} sessions are using this plan at once`)}"><span class="pl">${p.sessions.length} sessions at once</span>${who}${more}</div>`;
   }
 
   function wantsRequest(w) {
@@ -279,7 +299,7 @@
     const reset = w.resetsAt ? `<span class="reset" data-reset="${w.resetsAt}">${C.resetText(w.resetsAt)}</span>` : '<span class="reset">No fixed reset</span>';
     return `<div class="win st-${esc(w.status)}">`
       + `<div class="win-h"><span class="wl">${esc(w.label)}</span>${w.abs ? `<span class="wa">${esc(w.abs)}</span>` : ''}`
-      + (w.cycleSpend != null ? `<span class="wa cyc"${tipAttrs('This cycle', C.money(w.cycleSpend), 'API-equivalent, from your agent\'s logs since the last reset')}>${cycleMoney(w.cycleSpend)} this cycle</span>` : '')
+      + (w.cycleSpend != null && costShown() ? `<span class="wa cyc"${tipAttrs('This cycle', C.money(w.cycleSpend), 'API-equivalent, from your agent\'s logs since the last reset')}>${cycleMoney(w.cycleSpend)} this cycle</span>` : '')
       + `<span class="wp">${Math.round(w.pct)}%</span></div>`
       + (w.absUsd ? `<div class="win-usd"${tipAttrs('Approximate dollars', w.absUsd, `At ${S.app?.settings?.creditsPerUsd || 25} credits per $1. Change it in Settings → Spend goals.`)}>${esc(w.absUsd)} <span>estimated</span></div>` : '')
       + ubar(w)
@@ -379,38 +399,76 @@
     return bar(right) + `<div class="scroll" id="panel" role="tabpanel" aria-labelledby="tab-stats"><div class="pane" style="${S.loadingData ? 'opacity:.6' : ''}">${periodGroup('stats')}${body}</div></div>`;
   }
 
-  // Cloud models newer than the bundled price table: their tokens count, their cost reads $0.
-  function unpricedNote(models) {
-    if (!models?.length) return '';
-    const names = models.length > 2 ? `${models.slice(0, 2).join(', ')} and ${models.length - 2} more` : models.join(' and ');
-    return `<p class="note" role="note">${ICON.warn()} No price yet for ${esc(names)}, so ${models.length === 1 ? 'it counts' : 'they count'} as $0 here. A Tokenrunway update adds new models' prices.</p>`;
+  // Models with no price: their tokens count, their cost reads $0 (or is what the agent said).
+  function unpricedNote(st) {
+    if (!costShown()) return '';
+    const names = (ms) => esc(ms.length > 2 ? `${ms.slice(0, 2).join(', ')} and ${ms.length - 2} more` : ms.join(' and '));
+    const set = (ms) => `<button class="link" data-act="price-for" data-id="${esc(ms[0])}" data-k="price-for-${esc(ms[0])}">Set a price</button>`;
+    const none = st.unpriced || [], other = st.noListPrice || [], said = st.reportedCost || [];
+    return (none.length ? `<p class="note" role="note">${ICON.warn()} No price yet for ${names(none)}, so ${none.length === 1 ? 'it counts' : 'they count'} as $0 here. ${set(none)}, or wait for an update to add it.</p>` : '')
+      + (other.length ? `<p class="note" role="note">No list price for ${names(other)}, so ${other.length === 1 ? 'it counts' : 'they count'} as $0. ${set(other)}</p>` : '')
+      + (said.length ? `<p class="note" role="note">${names(said)}: cost as reported by the agent, not list price. ${set(said)}</p>` : '');
+  }
+
+  // "Will it fit?": similar past sessions against what's left of each plan's windows.
+  const KINDS = [['', 'Any kind'], ['build', 'Build'], ['bugfix', 'Bug fix'], ['refactor', 'Refactor'], ['test', 'Test'], ['discovery', 'Discovery'], ['review', 'Review'], ['docs', 'Docs'], ['ops', 'Ops'], ['planning', 'Planning'], ['chat', 'Chat']];
+  function fitSec(st) {
+    const F = S.fit;
+    const pick = (what, label, opts) => `<select class="field" aria-label="${label}" data-fit="${what}" data-k="fit-${what}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === F[what] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const projects = [['', 'Any project'], ...(st.projects || []).map((p) => [p.name, p.name])];
+    if (F.project && !projects.some(([v]) => v === F.project)) projects.push([F.project, F.project]);
+    const tone = { fits: 'ok', tight: 'warn', wont_fit: 'crit' }[F.res?.verdict];
+    const word = { fits: 'Likely fits', tight: 'Tight', wont_fit: 'Probably won’t fit', unknown: 'Can’t tell' }[F.res?.verdict];
+    // The chip says the verdict, so the sentence doesn't start with it again.
+    const text = (F.res?.message || '').replace(/^(Likely fits|Tight|Probably won't fit|Can't tell yet|Can't tell): (.)/, (_, _w, c) => c.toUpperCase());
+    const res = F.res ? `<div class="fit-r st-${tone || 'est'}" role="status"><span class="chip">${ICON.status(tone || 'est')}${word}</span><p class="fine">${esc(text)}</p></div>` : '';
+    return `<div class="sec" style="gap:8px"><div class="sec-h"><span class="caps">Will it fit?</span><span class="aside m">from similar past sessions</span></div>`
+      + `<div class="fit">${pick('kind', 'Kind of work', KINDS)}${pick('project', 'Project', projects)}<button class="btn" data-act="fit" data-k="fit-go"${F.busy ? ' disabled' : ''}>${F.busy ? 'Checking…' : 'Check'}</button></div>${res}</div>`;
+  }
+  async function checkFit() {
+    const F = S.fit;
+    F.busy = true; render();
+    try { F.res = await invoke('will_it_fit', { kind: F.kind || null, project: F.project || null }); } catch (e) { F.res = { verdict: 'unknown', message: String(e?.message || e) }; }
+    F.busy = false; render();
+  }
+
+  // The usual pace carried on: month-end, the next 30 days, and the year so far.
+  function outlookSec() {
+    const o = S.app?.spendOutlook;
+    if (!o || !costShown()) return '';
+    const cell = (k, v) => `<div class="ol"><span>${k}</span><b>${round$(v)}</b></div>`;
+    return `<div class="sec" style="gap:6px"><div class="sec-h"><span class="caps">At your usual pace</span><span class="aside m">from your last ${o.days} days</span></div>`
+      + `<div class="ols">${cell(`By ${esc(C.dayMonth(C.isoDay(o.monthLastDay)))}`, o.monthEnd)}${cell('Next 30 days', o.next30Days)}${cell('This year so far', o.yearToDate)}</div></div>`;
   }
 
   function statsBody(st) {
     const t = st.tokens || {};
     // A $0 "actual" (free or local models) says nothing useful, so it reads as subscription use.
     const actual = st.spendActual ? `Actual ${C.money(st.spendActual)}${st.actualNote ? ' · ' + esc(st.actualNote) : ''}` : 'What it would cost at API prices';
-    const kpis = `<div class="kpis"><div class="kpi"><span class="k">Spend · API-equivalent</span><span class="v">${C.money(st.spendApi)}</span><span class="s">${actual}</span></div>`
+    const $on = costShown();
+    // What bars, ranks and labels measure.
+    const m = $on ? { v: (x) => x.cost, f: C.money, word: 'spend' } : { v: (x) => x.tokens, f: C.tokens, word: 'tokens' };
+    const kpis = `<div class="kpis"${$on ? '' : ' style="grid-template-columns:1fr"'}>${$on ? `<div class="kpi"><span class="k">Spend · API-equivalent</span><span class="v">${C.money(st.spendApi)}</span><span class="s">${actual}</span></div>` : ''}`
       + `<div class="kpi"><span class="k">Tokens</span><span class="v">${C.tokens(t.total)}</span><span class="s">${C.tokens(t.cache)} cache · ${C.tokens(t.input)} in · ${C.tokens(t.output)} out</span></div></div>`
-      + unpricedNote(st.unpriced);
+      + unpricedNote(st);
 
     const daily = st.daily || [];
-    const max = Math.max(0, ...daily.map((d) => d.cost));
+    const max = Math.max(0, ...daily.map(m.v));
     const todayIso = isoToday();
-    const peakI = daily.findIndex((d) => d.cost === max);
+    const peakI = daily.findIndex((d) => m.v(d) === max);
     const dense = daily.length > 10;
     const dayName = (d, i) => (d.day === todayIso ? 'Today' : dense ? C.dayMonth(C.isoDay(d.day)) : C.weekday(C.isoDay(d.day)));
     const cols = `grid-template-columns:repeat(${Math.max(1, daily.length)}, minmax(0, 1fr))`;
-    const bars = daily.map((d, i) => `<div class="d ${d.day === todayIso ? 'today' : ''}" style="height:${max ? Math.max(1, Math.round((d.cost / max) * 56)) : 1}px"${tipAttrs(dayName(d, i), C.money(d.cost), C.tokens(d.tokens) + ' tokens')}></div>`).join('');
+    const bars = daily.map((d, i) => `<div class="d ${d.day === todayIso ? 'today' : ''}" style="height:${max ? Math.max(1, Math.round((m.v(d) / max) * 56)) : 1}px"${$on ? tipAttrs(dayName(d, i), C.money(d.cost), C.tokens(d.tokens) + ' tokens') : tipAttrs(dayName(d, i), C.tokens(d.tokens), 'tokens')}></div>`).join('');
     let labels;
     if (!dense) labels = `<div class="daylab" style="${cols}">${daily.map((d, i) => `<span>${esc(dayName(d, i))}</span>`).join('')}</div>`;
     else {
       const picks = [0, Math.floor((daily.length - 1) / 2), daily.length - 1];
       labels = `<div class="daylab dense">${picks.map((i) => `<span>${esc(dayName(daily[i], i))}</span>`).join('')}</div>`;
     }
-    const peak = peakI >= 0 && max > 0 ? `peak ${C.money(max)} ${esc(dense ? C.dayMonth(C.isoDay(daily[peakI].day)) : C.weekday(C.isoDay(daily[peakI].day)))}` : '';
-    const chartLabel = `Daily spend, ${daily.length} days${peak ? ', ' + peak : ''}`;
-    const dailySec = `<div class="sec"><div class="sec-h"><span class="caps">Daily spend</span><span class="aside">${peak}</span></div>`
+    const peak = peakI >= 0 && max > 0 ? `peak ${m.f(max)} ${esc(dense ? C.dayMonth(C.isoDay(daily[peakI].day)) : C.weekday(C.isoDay(daily[peakI].day)))}` : '';
+    const chartLabel = `Daily ${m.word}, ${daily.length} days${peak ? ', ' + peak : ''}`;
+    const dailySec = `<div class="sec"><div class="sec-h"><span class="caps">Daily ${m.word}</span><span class="aside">${peak}</span></div>`
       + `<div class="days ${dense ? 'dense' : ''}" style="${cols}" role="img" aria-label="${esc(chartLabel)}">${bars}</div>${labels}</div>`;
 
     // Each row opens the dashboard narrowed to that model or project. Projects show their top
@@ -421,14 +479,14 @@
       return b && !/^(main|master|trunk|develop)$/.test(b) ? b : null;
     };
     const ranked = (title, rows, kind) => {
-      const top = Math.max(0, ...rows.map((r) => r.cost));
+      const top = Math.max(0, ...rows.map(m.v));
       const mono = kind === 'project';
       return `<div class="rank"><span class="caps">${title}</span>${rows.length ? rows.slice(0, 4).map((r) => {
         const br = mono ? topBranch(r.name) : null;
-        return `<button class="rank-r go" data-act="dash-target" data-kind="${kind}" data-name="${esc(r.name)}" data-k="rank-${kind}-${esc(r.name)}" aria-label="${esc(r.name)}, ${C.money(r.cost)}${br ? `, mostly on ${esc(br)}` : ''}. Open in the dashboard">`
-          + `<span class="t"><span class="n ${mono ? 'mono' : ''}" title="${esc(r.name)}">${esc(r.name)}</span><span class="v">${C.money(r.cost)}</span></span>`
+        return `<button class="rank-r go" data-act="dash-target" data-kind="${kind}" data-name="${esc(r.name)}" data-k="rank-${kind}-${esc(r.name)}" aria-label="${esc(r.name)}, ${m.f(m.v(r))}${br ? `, mostly on ${esc(br)}` : ''}. Open in the dashboard">`
+          + `<span class="t"><span class="n ${mono ? 'mono' : ''}" title="${esc(r.name)}">${esc(r.name)}</span><span class="v">${m.f(m.v(r))}</span></span>`
           + (br ? `<span class="br mono" title="Top branch: ${esc(br)}">${esc(br)}</span>` : '')
-          + `<span class="thin"><span style="width:${top ? Math.round((r.cost / top) * 100) : 0}%"></span></span></button>`;
+          + `<span class="thin"><span style="width:${top ? Math.round((m.v(r) / top) * 100) : 0}%"></span></span></button>`;
       }).join('') : '<span class="fine">None yet</span>'}</div>`;
     };
     const two = `<div class="two">${ranked('Top models', st.models || [], 'model')}${ranked('Top projects', st.projects || [], 'project')}</div>`;
@@ -440,7 +498,7 @@
         + `<span class="t"><span class="n" title="${esc(r.name)}">${esc(r.name)}</span><span class="v">${C.tokens(r.tokens)}</span></span>`
         + `<span class="thin"><span style="width:${ltop ? Math.round((r.tokens / ltop) * 100) : 0}%"></span></span></button>`).join('') + '</div></div>' : '';
     // This month's subscription value, and the biggest cache tip.
-    const value = (ins?.value || []).length ? `<div class="sec" style="gap:6px"><div class="sec-h"><span class="caps">Plan value</span><span class="aside m">this month, at API prices</span></div>`
+    const value = $on && (ins?.value || []).length ? `<div class="sec" style="gap:6px"><div class="sec-h"><span class="caps">Plan value</span><span class="aside m">this month, at API prices</span></div>`
       + ins.value.map((v) => `<div class="pv" title="${esc(v.line)}"><span class="dot" style="--c:var(${C.providerVar(v.provider)})"></span><span class="n">${esc(v.plan)}</span>`
         + `<span class="w">${C.money(v.spend, 0)} of work</span><b>${v.multiple != null ? esc(v.multiple >= 10 ? String(Math.round(v.multiple)) : v.multiple.toFixed(1)) + '×' : '—'}</b></div>`).join('') + '</div>' : '';
     const tip = ins?.tips?.[0];
@@ -455,7 +513,7 @@
     const kindSec = kinds.length ? `<div class="sec" style="gap:8px"><div class="sec-h"><span class="caps">Kind of work</span><span class="aside m">share of tokens</span></div>`
       + `<div class="kinds">${order.map((k) => `<div class="kind"><span class="n">${esc(k.kind)}</span><div class="b"><div style="width:${kmax ? Math.round((k.share / kmax) * 100) : 0}%"></div></div><span class="p">${Math.round(k.share)}%</span></div>`).join('')}</div></div>` : '';
     // One bar (Today) isn't a chart; the spend tile already says it.
-    return kpis + value + (daily.length > 1 ? dailySec : '') + two + local + kindSec + tipSec;
+    return kpis + value + (daily.length > 1 ? dailySec : '') + outlookSec() + two + local + kindSec + fitSec(st) + tipSec;
   }
   const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
@@ -467,7 +525,7 @@
     let body;
     if (S.harnessErr) body = `<div class="msgbox"><h2>Couldn't load harnesses</h2>${esc(S.harnessErr)}</div>`;
     else if (!h) body = '<div class="msgbox" aria-busy="true">Loading…</div>';
-    else if (!n) body = '<div class="msgbox"><h2>No harness activity</h2>Tokenrunway reads Claude Code, Codex, opencode, Gemini CLI and Cline session logs on this machine. Nothing in this period yet.</div>';
+    else if (!n) body = '<div class="msgbox"><h2>No harness activity</h2>Tokenrunway reads Claude Code, Codex, opencode, Gemini CLI, Cline, Roo Code and Kilo session logs on this machine. Nothing in this period yet.</div>';
     else body = harnessBody(h);
     return bar(right) + `<div class="scroll" id="panel" role="tabpanel" aria-labelledby="tab-harness"><div class="pane" style="${S.loadingData ? 'opacity:.6' : ''}">${periodGroup('harness')}${body}</div></div>`;
   }
@@ -475,8 +533,9 @@
   function harnessBody(h) {
     const hs = h.harnesses.slice(0, 4);
     const cols = `grid-template-columns:70px repeat(${hs.length}, minmax(0, 1fr))`;
-    const share = `<div class="sec" style="gap:8px"><div class="sec-h"><span class="caps">Share of spend</span><span class="aside">${C.money(h.totalCost)} API-equivalent</span></div>`
-      + `<div class="share" role="img" aria-label="${esc(h.harnesses.map((x) => `${x.name} ${Math.round(x.share)}%`).join(', '))}">${h.harnesses.map((x) => `<div style="width:${x.share}%;--c:var(${C.harnessVar(x.id)})"${tipAttrs(x.name, Math.round(x.share) + '%', C.money(x.cost))}></div>`).join('')}</div></div>`;
+    const $on = costShown();
+    const share = `<div class="sec" style="gap:8px"><div class="sec-h"><span class="caps">Share of ${$on ? 'spend' : 'tokens'}</span><span class="aside">${$on ? `${C.money(h.totalCost)} API-equivalent` : `${C.tokens(h.harnesses.reduce((n, x) => n + x.tokens, 0))} tokens`}</span></div>`
+      + `<div class="share" role="img" aria-label="${esc(h.harnesses.map((x) => `${x.name} ${Math.round(x.share)}%`).join(', '))}">${h.harnesses.map((x) => `<div style="width:${x.share}%;--c:var(${C.harnessVar(x.id)})"${tipAttrs(x.name, Math.round(x.share) + '%', $on ? C.money(x.cost) : C.tokens(x.tokens) + ' tokens')}></div>`).join('')}</div></div>`;
     const head = `<div class="cmp-r head" style="${cols}"><span></span>${hs.map((x) => `<div class="hh" style="--c:var(${C.harnessVar(x.id)})"><span class="sw"></span><span class="n">${esc(x.name)}</span><span class="p">${Math.round(x.share)}%</span></div>`).join('')}</div>`;
     const lead = (vals, best) => {
       const ok = vals.map((v, i) => [v, i]).filter(([v]) => v != null && Number.isFinite(v));
@@ -491,19 +550,19 @@
     const free = (i) => C.isLocal(hs[i].id);
     const perSession = hs.map((x, i) => (x.sessions && !free(i) ? x.cost / x.sessions : null));
     const rows = [
-      row('Spend', hs.map((x) => x.cost), (v, i) => (free(i) ? 'Free' : C.money(v)), 'max'),
+      $on && row('Spend', hs.map((x) => x.cost), (v, i) => (free(i) ? 'Free' : C.money(v)), 'max'),
       row('Tokens', hs.map((x) => x.tokens), C.tokens, 'max'),
       row('Sessions', hs.map((x) => x.sessions), (v) => String(v), 'max'),
       row('Avg session', hs.map((x) => x.avgSessionMs), C.minutes, 'max'),
-      row('$ / session', perSession, (v, i) => (free(i) ? 'Free' : v == null ? '—' : C.money(v)), 'min'),
+      $on && row('$ / session', perSession, (v, i) => (free(i) ? 'Free' : v == null ? '—' : C.money(v)), 'min'),
       row('Cache hit', hs.map((x) => x.cacheHit), (v) => Math.round(v) + '%', 'max'),
       row('Top model', hs.map((x) => x.topModel), (v) => v || '—', null, true),
       row('Top kind', hs.map((x) => x.topKind), (v) => v || '—', null, true),
-    ].join('');
+    ].filter(Boolean).join('');
     const spark = `<div class="cmp-r spk" style="${cols}"><span class="lab" style="align-self:center">Daily shape</span>${hs.map((x) => {
       const d = x.daily || [];
       const m = Math.max(0, ...d);
-      return `<div class="spark" style="--c:var(${C.harnessVar(x.id)})" role="img" aria-label="${esc(x.name)} daily spend, last ${d.length} days">${d.map((v, i) => `<div style="height:${m ? Math.max(2, Math.round((v / m) * 24)) : 2}px;opacity:${i === d.length - 1 ? 1 : 0.55}"${tipAttrs(x.name + (i === d.length - 1 ? ' · today' : ` · ${d.length - 1 - i} d ago`), C.money(v))}></div>`).join('')}</div>`;
+      return `<div class="spark" style="--c:var(${C.harnessVar(x.id)})" role="img" aria-label="${esc(x.name)} daily ${$on ? 'spend' : 'tokens'}, last ${d.length} days">${d.map((v, i) => `<div style="height:${m ? Math.max(2, Math.round((v / m) * 24)) : 2}px;opacity:${i === d.length - 1 ? 1 : 0.55}"${tipAttrs(x.name + (i === d.length - 1 ? ' · today' : ` · ${d.length - 1 - i} d ago`), $on ? C.money(v) : C.tokens(v))}></div>`).join('')}</div>`;
     }).join('')}</div>`;
     return share + `<div class="cmp">${head}${rows}${spark}</div><p class="fine">Read locally from each harness's session logs. Bold marks the leader in each row.</p>`;
   }
@@ -762,6 +821,61 @@
     return on && p?.reason ? `${built} · ${p.reason}` : built;
   }
 
+  // Settings → Prices: where costs come from, the user's own prices over them, and whether to show
+  // API-equivalent cost at all.
+  function pricesGroup(st) {
+    const own = Object.entries(st.userPrices || {});
+    const usd = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+    const F = S.pr;
+    const f = (k, label, ph) => `<label for="pr-${k}">${label}</label><input id="pr-${k}" class="field" ${k === 'id' ? 'spellcheck="false" autocomplete="off"' : 'type="number" inputmode="decimal" min="0" step="any"'} value="${esc(F[k])}" placeholder="${ph}" data-bind="pr.${k}" data-k="pr-${k}">`;
+    const form = F ? `<div class="srow stack"><span class="t"><b>${F.was ? 'Change a price' : 'Add a price'}</b><span>Dollars per million tokens. It’s used instead of the list price, for past sessions too.</span></span>`
+      + `<div class="admin price">${f('id', 'Model', 'deepseek-v4, or as your agent names it')}${f('input', 'Input', '0.30')}${f('output', 'Output', '1.20')}${f('cacheRead', 'Cache read', 'A tenth of input')}${f('cacheWrite', 'Cache write', '1.25× input')}</div>`
+      + (F.err ? `<p class="err" role="alert">${esc(F.err)}</p>` : '')
+      + `<div class="ag-btns"><button class="btn s24" data-act="pr-cancel" data-k="pr-cancel">Cancel</button><button class="btn s24 accent" data-act="pr-save" data-k="pr-save"${F.busy ? ' disabled' : ''}>Save</button></div></div>` : '';
+    return '<div class="group" id="prices"><span class="caps">Prices</span><div class="box">'
+      + `<div class="srow"><span class="t"><b>Show API-equivalent cost</b><span>What your work would cost at API prices. Off shows tokens instead; spend goals stay.</span></span>${sw('showApiCost', st.showApiCost !== false, 'Show API-equivalent cost')}</div>`
+      + `<div class="srow"><span class="t"><b>Fetch the latest prices</b><span>${esc(pricesLine(st.fetchPrices !== false, S.app?.prices))}</span></span>${sw('fetchPrices', st.fetchPrices !== false, 'Fetch the latest model prices daily from GitHub')}</div>`
+      + `<div class="srow"><span class="t"><b>Use the agent’s own cost</b><span>For models with no price, when the agent’s log says what a call cost</span></span>${sw('useReportedCost', st.useReportedCost !== false, 'Use the cost the agent reports for models with no price')}</div>`
+      + own.map(([id, p]) => `<div class="srow"><span class="t"><b class="mono">${esc(id)}</b><span>${usd(p.input)} in · ${usd(p.output)} out${p.cacheRead != null ? ` · ${usd(p.cacheRead)} cache read` : ''}${p.cacheWrite != null ? ` · ${usd(p.cacheWrite)} cache write` : ''}</span></span>`
+        + `<button class="btn s24" data-act="pr-edit" data-id="${esc(id)}" data-k="pr-edit-${esc(id)}" aria-label="Edit the price of ${esc(id)}">Edit</button><button class="ib sm" data-act="pr-remove" data-id="${esc(id)}" data-k="pr-rm-${esc(id)}" aria-label="Remove your price for ${esc(id)}">${ICON.trash()}</button></div>`).join('')
+      + (form || `<div class="srow"><span class="t"><b>Your own prices</b><span>${own.length ? 'They come before the list prices' : 'For a model with no price, or a rate you negotiated'}</span></span><button class="btn icon s24" data-act="pr-add" data-k="pr-add">${ICON.plus(12, 1.8)}Add</button></div>`)
+      + '</div></div>';
+  }
+  const blankPrice = (id = '') => ({ id, input: '', output: '', cacheRead: '', cacheWrite: '', was: '', err: '', busy: false });
+  async function savePrices(userPrices) {
+    S.settings = await invoke('set_settings', { patch: { userPrices } });
+    if (S.app) S.app.settings = { ...S.app.settings, userPrices: S.settings.userPrices };
+    S.stats = null; S.harness = null;
+  }
+  async function savePrice() {
+    const F = S.pr;
+    const num = (v) => (String(v).trim() === '' ? null : Number(v));
+    const p = { input: num(F.input), output: num(F.output), cacheRead: num(F.cacheRead), cacheWrite: num(F.cacheWrite) };
+    const id = F.id.trim();
+    if (!id || p.input == null || p.output == null) { F.err = 'Enter the model’s name and its input and output prices.'; render(); return; }
+    const all = { ...((S.settings || S.app.settings).userPrices || {}) };
+    if (F.was) delete all[F.was];
+    all[id] = p;
+    F.busy = true; F.err = ''; render();
+    try { await savePrices(all); S.pr = null; announce(`Price saved for ${id}`); } catch (e) { F.err = String(e?.message || e); F.busy = false; }
+    render();
+  }
+  async function removePrice(id) {
+    const all = { ...((S.settings || S.app.settings).userPrices || {}) };
+    delete all[id];
+    try { await savePrices(all); announce(`Your price for ${id} is removed`); } catch (e) { announce(String(e?.message || e)); }
+    render();
+  }
+  // From a "no price" note: straight to the form, filled in with the model.
+  function priceFor(id) {
+    go('settings');
+    S.pr = blankPrice(id);
+    render();
+    $('#prices')?.scrollIntoView({ block: 'start' });
+    $('#pr-input')?.focus();
+  }
+  const timeField = (k, value, label) => `<input class="field time" type="time" value="${esc(value)}" aria-label="${label}" data-quiet="${k}" data-k="quiet-${k}">`;
+
   function viewSettings() {
     const st = S.settings || S.app?.settings || {};
     const accs = S.app?.accounts || [];
@@ -786,6 +900,7 @@
             : '') + '</div>' : '')
         + '</div>';
     }).join('');
+    const quiet = { on: false, from: '22:00', to: '08:00', ...(st.quietHours || {}) };
     const paused = st.pausedUntil && st.pausedUntil > Date.now();
     return subbar(tabLabel(), 'Settings', 'back') + '<div class="scroll"><div class="set">'
       + `<div class="group"><span class="caps">Accounts</span><div class="box">${accRows}`
@@ -800,8 +915,11 @@
       + `<div class="srow"><span class="t"><b>Notify at 80% and 100%</b></span>${sw('notifyBudget', st.notifyBudget, 'Notify when a spend goal is close or reached')}</div>`
       + `<div class="srow"><span class="t"><b>ChatGPT credits per $1</b><span>Shows credit limits in dollars. An estimate: OpenAI publishes no price, and 25 matches its API rates.</span></span>${numField('creditsPerUsd', st.creditsPerUsd || 25, 'ChatGPT credits per dollar', 1, 1000, 'cr')}</div>`
       + `<div class="srow"><span class="t"><b>Credit limits show</b></span>${seg('Credit limits show', 'creditsShow', [['both', 'Both'], ['credits', 'Credits'], ['dollars', '$']], st.creditsShow || 'both')}</div></div></div>`
+      + pricesGroup(st)
       + '<div class="group"><span class="caps">Notifications</span><div class="box">'
       + (paused ? `<div class="srow"><span class="t"><b>Paused</b><span>${st.pausedUntil > 8e15 ? 'Until you resume' : 'Until ' + esc(C.when(st.pausedUntil))}</span></span><button class="btn s24" data-act="resume" data-k="resume">Resume</button></div>` : '')
+      + `<div class="srow"><span class="t"><b>Quiet hours</b><span>${quiet.on ? 'Notifications wait, and come after if they still apply' : 'Hold notifications overnight'}</span></span><button class="switch" role="switch" aria-checked="${!!quiet.on}" aria-label="Quiet hours" data-act="toggle-quiet" data-k="sw-quiet"></button></div>`
+      + (quiet.on ? `<div class="srow"><span class="t"><b>From, to</b></span>${timeField('from', quiet.from, 'Quiet hours start')}<span class="unit" style="margin:0">to</span>${timeField('to', quiet.to, 'Quiet hours end')}</div>` : '')
       + `<div class="srow"><span class="t"><b>Thresholds</b><span>When a window passes the warning or critical level</span></span>${sw('notifyThresholds', st.notifyThresholds, 'Notify at thresholds')}</div>`
       + `<div class="srow"><span class="t"><b>Warning at</b></span>${numField('warnAt', st.warnAt, 'Warning at percent used', 1, 100, '%')}</div>`
       + `<div class="srow"><span class="t"><b>Critical at</b></span>${numField('critAt', st.critAt, 'Critical at percent used', 1, 100, '%')}</div>`
@@ -811,7 +929,7 @@
       + `<div class="srow"><span class="t"><b>Fast sessions</b><span>When a session spends 3× your usual pace</span></span>${sw('notifyBurn', st.notifyBurn, 'Notify about fast sessions')}</div>`
       + `<div class="srow"><span class="t"><b>Use it or lose it</b><span>12 hours before a weekly or monthly window resets with 30% or more left</span></span>${sw('notifyUnused', st.notifyUnused, 'Remind me to use what is left before a reset')}</div>`
       + `<div class="srow"><span class="t"><b>Try it</b><span>Shows a test notification</span></span><button class="btn s24" data-act="test-notification" data-k="test-notification">Send a test</button></div>`
-      + `<div class="srow"><span class="t"><b>Weekly recap</b><span>Mondays: last week's spend, top project and biggest session</span></span><button class="switch" role="switch" aria-checked="${st.insights?.weeklyRecap !== false}" aria-label="Weekly recap on Mondays" data-act="toggle-recap" data-k="sw-recap"></button></div>`
+      + `<div class="srow"><span class="t"><b>Weekly recap</b><span>Mondays: last week's ${costShown() ? 'spend' : 'tokens'}, top project and biggest session</span></span><button class="switch" role="switch" aria-checked="${st.insights?.weeklyRecap !== false}" aria-label="Weekly recap on Mondays" data-act="toggle-recap" data-k="sw-recap"></button></div>`
       + `<div class="srow"><span class="t"><b>Offer Request more at</b></span>${numField('requestAt', st.requestAt, 'Offer request more at percent used', 1, 100, '%')}</div></div></div>`
       + agGroup(st)
       + rbGroup()
@@ -820,7 +938,6 @@
       + '<div class="group"><span class="caps">General</span><div class="box">'
       + `<div class="srow"><span class="t"><b>Start at login</b></span>${sw('startAtLogin', st.startAtLogin, 'Start at login')}</div>`
       + `<div class="srow"><span class="t"><b>Check for updates</b><span>Daily, from GitHub releases</span></span>${sw('updateCheck', st.updateCheck, 'Check for updates automatically')}</div>`
-      + `<div class="srow"><span class="t"><b>Fetch the latest prices</b><span>${esc(pricesLine(st.fetchPrices !== false, S.app?.prices))}</span></span>${sw('fetchPrices', st.fetchPrices !== false, 'Fetch the latest model prices daily from GitHub')}</div>`
       + `<div class="srow"><span class="t"><b>Tokenrunway v${esc(S.app?.version || '')}</b><span>${S.app?.update ? `v${esc(S.app.update)} is available` : 'MIT licence · made by iokig'}</span></span><button class="btn s24" data-act="view" data-v="update" data-k="set-upd">${S.app?.update ? 'Update' : 'Check now'}</button></div>`
       + `<div class="srow"><span class="t"><b>iokig.com</b><span>More tools and the changelog</span></span><button class="btn s24" data-act="site" data-k="set-site">Open</button></div>`
       + '</div></div></div></div>';
@@ -899,6 +1016,12 @@
     const A = S.ag;
     const pause = st.agentPauseLeft ?? 10;
     let rows = `<div class="srow"><span class="t"><b>Pause agents at</b><span>${pause > 0 ? 'Connected agents stop when a limit that resets gets this low, and carry on after the reset' : 'Off: agents can check, but never pause'}</span></span>${numField('agentPauseLeft', pause, 'Pause agents at percent left; 0 is off', 0, 90, '% left')}</div>`;
+    const until = S.app?.agentOverrideUntil > Date.now() ? S.app.agentOverrideUntil : 0;
+    if (pause > 0) {
+      rows += until
+        ? `<div class="srow"><span class="t"><b>Agents keep going until ${esc(C.when(until))}</b><span>They won’t pause before then, whatever is left</span></span><button class="btn s24" data-act="ag-override" data-v="0" data-k="ag-override">Pause as usual</button></div>`
+        : `<div class="srow"><span class="t"><b>Need them to finish?</b><span>Lets agents go past the pause point for an hour</span></span><button class="btn s24" data-act="ag-override" data-v="60" data-k="ag-override">Keep going</button></div>`;
+    }
     if (!A.data) return `<div class="group"><span class="caps">Agents</span><div class="box">${rows}<div class="srow rb-note"><p class="hint">Looking for agent apps…</p></div></div></div>`;
     const busy = A.busy || !!A.preview;
     const shown = A.data.harnesses.filter((h) => h.installed || h.connected);
@@ -907,15 +1030,18 @@
     if (A.preview) {
       const p = A.preview;
       const act = { create: 'New file', edit: 'Edit', delete: 'Remove' };
-      rows += `<div class="srow stack"><span class="t"><b>Review: this ${p.connect ? 'connects' : 'disconnects'} ${esc(p.name)}</b><span>Files you already have are backed up next to them first. Nothing else in them changes.</span></span>`
+      rows += `<div class="srow stack"><span class="t"><b>Review: this ${esc(agWhat(p))}</b><span>Files you already have are backed up next to them first. Nothing else in them changes.</span></span>`
         + p.files.map((f) => `<div class="ag-file"><span><b>${act[f.action] || esc(f.action)}</b> <span class="ag-path">${esc(f.path)}</span></span>`
           + `<div class="ag-diff">${f.diff.map((l) => `<div class="${l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : ''}">${esc(l)}</div>`).join('') || '<div>(empty)</div>'}</div></div>`).join('')
         + `<div class="ag-btns"><button class="btn s24" data-act="ag-cancel" data-k="ag-cancel"${A.busy ? ' disabled' : ''}>Cancel</button><button class="btn s24 accent" data-act="ag-confirm" data-k="ag-confirm"${A.busy ? ' disabled' : ''}>Confirm</button></div></div>`;
     }
     for (const h of shown) {
       const msg = A.msg && A.msg.id === h.id ? `<p class="${A.msg.ok ? 'hint' : 'err'}">${esc(A.msg.text)}</p>` : '';
-      rows += `<div class="srow"><span class="t"><b>${esc(h.name)}</b><span>${h.connected ? `Connected · pauses for ${esc(h.watches)} limits${h.skill ? ' · skill installed' : ''}` : `Not connected · would watch ${esc(h.watches)} limits`}</span>${msg}</span>`
+      rows += `<div class="srow"><span class="t"><b>${esc(h.name)}</b><span>${h.connected ? `Connected · pauses for ${esc(h.watches)} limits` : `Not connected · would watch ${esc(h.watches)} limits`}</span>${msg}</span>`
         + `<button class="btn s24${h.connected ? '' : ' accent'}" data-act="${h.connected ? 'ag-disconnect' : 'ag-connect'}" data-id="${esc(h.id)}" data-k="ag-${esc(h.id)}"${busy ? ' disabled' : ''}>${h.connected ? 'Disconnect' : 'Connect'}</button></div>`;
+      const part = (id, on, title, text) => `<div class="srow sub"><span class="t"><b>${title}</b><span>${text}</span></span><button class="switch" role="switch" aria-checked="${!!on}" aria-label="${title} for ${esc(h.name)}" data-act="ag-part" data-id="${esc(h.id)}" data-v="${id}" data-k="ag-${id}-${esc(h.id)}"${busy ? ' disabled' : ''}></button></div>`;
+      if (h.connected || h.skillOn) rows += h.skill ? part('skill', h.skillOn, 'Skill', 'Teaches it when to check. Without it, it goes by the server’s short instructions.') : '';
+      if (h.connected || h.enforceOn) rows += h.enforce ? part('enforce', h.enforceOn, 'Hold tool calls', 'At the pause point its tool calls are refused, so it can’t work on past it') : '';
     }
     if (!shown.length) rows += '<div class="srow rb-note"><p class="hint">No agent apps found on this computer.</p></div>';
     if (A.msg && !A.msg.id) rows += `<div class="srow rb-note"><p class="err">${esc(A.msg.text)}</p></div>`;
@@ -926,14 +1052,20 @@
     try { S.ag.data = await invoke('agents_list'); } catch (e) { S.ag.msg = { id: '', ok: false, text: String(e) }; }
     if (S.view === 'settings') softRender();
   }
-  async function agAsk(id, connect) {
+  // What a change does, to finish "this …".
+  const agWhat = (p) => ({
+    mcp: p.on ? `connects ${p.name}` : `disconnects ${p.name}`,
+    skill: p.on ? `adds the skill to ${p.name}` : `removes the skill from ${p.name}`,
+    enforce: p.on ? `holds ${p.name}’s tool calls at the pause point` : `stops holding ${p.name}’s tool calls`,
+  })[p.part];
+  async function agAsk(id, part, on) {
     const A = S.ag;
     const h = A.data.harnesses.find((x) => x.id === id);
     A.msg = null; A.busy = true; render();
     try {
-      const p = await invoke('agents_preview', { id, connect });
+      const p = await invoke('agents_preview', { id, part, on });
       if (!p.files.length) A.msg = { id, ok: true, text: 'Nothing to change: it’s already set up that way.' };
-      else A.preview = { id, name: h.name, connect, files: p.files, token: p.token };
+      else A.preview = { id, name: h.name, part, on, files: p.files, token: p.token };
     } catch (e) { A.msg = { id, ok: false, text: String(e) }; }
     A.busy = false; render();
   }
@@ -942,9 +1074,9 @@
     if (!p) return;
     A.busy = true; render();
     try {
-      A.data = await invoke('agents_apply', { id: p.id, connect: p.connect, token: p.token });
+      A.data = await invoke('agents_apply', { id: p.id, part: p.part, on: p.on, token: p.token });
       const h = A.data.harnesses.find((x) => x.id === p.id);
-      A.msg = { id: p.id, ok: true, text: p.connect ? `Done. ${h ? h.note : ''}` : `Disconnected. ${p.name} no longer checks Tokenrunway.` };
+      A.msg = { id: p.id, ok: true, text: p.on ? `Done. ${h ? h.note : ''}` : p.part === 'mcp' ? `Disconnected. ${p.name} no longer checks Tokenrunway.` : `Done. New ${p.name} sessions work without it.` };
       A.preview = null;
       announce(A.msg.text);
     } catch (e) { A.msg = { id: p.id, ok: false, text: String(e) }; }
@@ -1054,7 +1186,7 @@
       S.settings = { ...(S.app?.settings || {}) };
       invoke('get_settings').then((s) => { S.settings = s; if (S.view === 'settings') softRender(); }).catch(() => {});
       S.rb.error = ''; S.rb.note = '';
-      S.ag.msg = null; S.ag.preview = null; agLoad();
+      S.ag.msg = null; S.ag.preview = null; S.pr = null; agLoad();
       if ((S.app?.settings?.rattleboard?.mode || 'off') === 'off') rbDetect();
     }
     if (view === 'update' && S.upd.phase !== 'available') checkUpdates();
@@ -1171,11 +1303,31 @@
         break;
       }
       case 'set': setSettings({ [t.dataset.name]: v }); render(); break;
-      case 'ag-connect': agAsk(t.dataset.id, true); break;
-      case 'ag-disconnect': agAsk(t.dataset.id, false); break;
+      case 'ag-connect': agAsk(t.dataset.id, 'mcp', true); break;
+      case 'ag-disconnect': agAsk(t.dataset.id, 'mcp', false); break;
+      case 'ag-part': agAsk(t.dataset.id, v, t.getAttribute('aria-checked') !== 'true'); break;
+      case 'ag-override': invoke('agents_override', { minutes: +v }).then(() => invoke('get_state')).then(applyState).catch((err) => announce(String(err))); break;
+      case 'fit': checkFit(); break;
+      case 'price-for': priceFor(id); break;
+      case 'pr-add': S.pr = blankPrice(); render(); $('#pr-id')?.focus(); break;
+      case 'pr-cancel': S.pr = null; render(); break;
+      case 'pr-save': savePrice(); break;
+      case 'pr-remove': removePrice(id); break;
+      case 'pr-edit': {
+        const p = (S.settings || S.app.settings).userPrices[id];
+        S.pr = { ...blankPrice(id), input: p.input, output: p.output, cacheRead: p.cacheRead ?? '', cacheWrite: p.cacheWrite ?? '', was: id };
+        render(); $('#pr-input')?.focus(); break;
+      }
+      case 'toggle-quiet': {
+        const q = (S.settings || S.app.settings).quietHours || { from: '22:00', to: '08:00' };
+        setSettings({ quietHours: { ...q, on: t.getAttribute('aria-checked') !== 'true' } }); render(); break;
+      }
       case 'ag-cancel': S.ag.preview = null; render(); break;
       case 'ag-confirm': agConfirm(); break;
-      case 'toggle': setSettings({ [t.dataset.name]: t.getAttribute('aria-checked') !== 'true' }); render(); break;
+      case 'toggle':
+        // Stats and Harness are ranked by what's shown, so they're fetched again.
+        if (['showApiCost', 'useReportedCost'].includes(t.dataset.name)) { S.stats = null; S.harness = null; }
+        setSettings({ [t.dataset.name]: t.getAttribute('aria-checked') !== 'true' }); render(); break;
       case 'resume': setSettings({ pausedUntil: 0 }); render(); break;
       case 'toggle-recap': {
         const ins = (S.settings || S.app.settings).insights || { weeklyRecap: true, planPrices: {} };
@@ -1228,6 +1380,8 @@
       if (Number.isFinite(n)) setSettings({ [t.dataset.num]: n });
     }
     if (t.dataset.text) setSettings({ [t.dataset.text]: t.value.trim() });
+    if (t.dataset.fit) { S.fit[t.dataset.fit] = t.value; S.fit.res = null; render(); }
+    if (t.dataset.quiet && t.value) setSettings({ quietHours: { ...(S.settings || S.app.settings).quietHours, [t.dataset.quiet]: t.value } });
     if (t.dataset.choose) setSettings({ [t.dataset.choose]: t.value });
     if (t.dataset.price) {
       const ins = (S.settings || S.app.settings).insights || { weeklyRecap: true, planPrices: {} };
