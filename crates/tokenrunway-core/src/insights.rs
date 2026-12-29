@@ -73,7 +73,7 @@ fn provider_word(provider: &str) -> &'static str {
 /// cache read / (input + cache read + cache write), 0–100.
 fn hit_rate(input: u64, cache_read: u64, cache_write: u64) -> Option<f64> {
     let all = input + cache_read + cache_write;
-    (all > 0).then(|| cache_read as f64 / all as f64 * 100.0)
+    (all > 0).then_some(cache_read as f64 / all as f64 * 100.0)
 }
 
 /// "16×", "2.4×", "0.6×"
@@ -342,7 +342,7 @@ fn recap_from(from: NaiveDate, rows: &[Agg], prev_rows: &[Agg], sessions: &[Sess
         return None;
     }
     let prev_spend: f64 = prev_rows.iter().map(|r| r.cost).sum();
-    let change_pct = (prev_spend > 0.0).then(|| (spend - prev_spend) / prev_spend * 100.0);
+    let change_pct = (prev_spend > 0.0).then_some((spend - prev_spend) / prev_spend * 100.0);
     let biggest_of = |key: &dyn Fn(&Agg) -> String| -> Option<Ranked> {
         let mut m: HashMap<String, (f64, u64)> = HashMap::new();
         for r in rows {

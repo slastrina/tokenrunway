@@ -188,7 +188,7 @@ pub async fn get_dashboard(
             .unwrap_or_default();
             d.billed = sv.spend_actual;
             d.billed_note = sv.actual_note;
-            d.cache_share = (sv.tokens.total > 0).then(|| sv.tokens.cache as f64 / sv.tokens.total as f64 * 100.0);
+            d.cache_share = (sv.tokens.total > 0).then_some(sv.tokens.cache as f64 / sv.tokens.total as f64 * 100.0);
             d
         }
         None => DashboardView { period: period.clone(), group, ..Default::default() },

@@ -236,7 +236,7 @@ fn usd_per_pct(cycle_spend: Option<f64>, pct: f64, past_spend: f64, past_pct: f6
         _ => (0.0, 0.0),
     };
     let p = past_pct + now_pct;
-    (p > 0.0).then(|| (past_spend + now_spend) / p)
+    (p > 0.0).then_some((past_spend + now_spend) / p)
 }
 
 #[cfg(target_os = "macos")]
