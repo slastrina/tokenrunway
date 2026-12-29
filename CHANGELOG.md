@@ -4,6 +4,13 @@ Each release's section becomes its GitHub release notes and the in-app "What's n
 `.github/workflows/release.yml`). Write for people using the app: what they can do now, in a
 sentence or two each.
 
+## [0.10.0] - 2026-12-29
+
+### Added
+
+- **A welcome guide** for new users: connect the tools you're signed in to, choose what the menu bar shows, set notifications and connect your agents. Every page can be skipped. Already set up? Open it from Settings → General or by right-clicking the icon.
+- **More from iokig**: the guide's last page shows Pakyard and our other apps for your system. Settings → General has it too.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

@@ -337,6 +337,8 @@ pub struct Settings {
     /// Fetch the newest price table from GitHub once a day (pricing.rs); the bundled one otherwise
     pub fetch_prices: bool,
     pub start_at_login: bool,
+    /// The welcome guide was finished or closed (welcome.rs); it doesn't open by itself again
+    pub welcomed: bool,
     /// Alerts and the AI runway card on a Rattleboard (SPEC.md §8.4); its key is in the keychain
     pub rattleboard: RattleboardSettings,
     /// The weekly recap and plan prices (insights.rs)
@@ -486,6 +488,7 @@ impl Default for Settings {
             show_api_cost: true,
             fetch_prices: true,
             start_at_login: false,
+            welcomed: false,
             rattleboard: RattleboardSettings::default(),
             insights: InsightSettings::default(),
             credits_per_usd: crate::forecast::DEFAULT_CREDITS_PER_USD,

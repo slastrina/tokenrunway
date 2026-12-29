@@ -40,6 +40,10 @@ you say so. Homebrew installs update with `brew upgrade --cask tokenrunway`.
 
 ## Set up providers
 
+The first time it starts, a short welcome guide connects the tools you're already signed in to and
+sets up notifications and agents. To see it again, right-click the icon and choose **How Tokenrunway
+works…**. Or do it by hand:
+
 1. Open Tokenrunway from the menu bar or system tray.
 2. If the **Now** tab lists a login under **Found on this Mac**, **Found on this PC**, or **Found on this computer**, click **Add** beside it.
 3. To add an account manually, open **Settings → Accounts → Add account**, select the provider, then follow the steps below.
@@ -242,6 +246,8 @@ Tokenrunway runs on your computer and has no Tokenrunway account or telemetry. P
 read allowance data using your existing logins, AWS profiles, or credentials saved in the system
 keychain. Session stats come from local logs. Tokenrunway stores usage and tool names without
 retaining prompts or tool arguments.
+
+The list of other iokig apps is fetched from GitHub only when you open that page of the welcome guide.
 
 Some subscription providers expose usage through their app or CLI endpoints. When a response
 changes, Tokenrunway keeps the last good reading and marks the source for attention. See the

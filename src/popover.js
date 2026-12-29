@@ -939,7 +939,9 @@
       + `<div class="srow"><span class="t"><b>Start at login</b></span>${sw('startAtLogin', st.startAtLogin, 'Start at login')}</div>`
       + `<div class="srow"><span class="t"><b>Check for updates</b><span>Daily, from GitHub releases</span></span>${sw('updateCheck', st.updateCheck, 'Check for updates automatically')}</div>`
       + `<div class="srow"><span class="t"><b>Tokenrunway v${esc(S.app?.version || '')}</b><span>${S.app?.update ? `v${esc(S.app.update)} is available` : 'MIT licence · made by iokig'}</span></span><button class="btn s24" data-act="view" data-v="update" data-k="set-upd">${S.app?.update ? 'Update' : 'Check now'}</button></div>`
-      + `<div class="srow"><span class="t"><b>iokig.com</b><span>More tools and the changelog</span></span><button class="btn s24" data-act="site" data-k="set-site">Open</button></div>`
+      + '<div class="srow"><span class="t"><b>Welcome guide</b><span>How Tokenrunway works, and the choices to make first</span></span><button class="btn s24" data-act="guide" data-v="" data-k="set-guide">Open</button></div>'
+      + '<div class="srow"><span class="t"><b>More from iokig</b><span>Pakyard, Rattleboard and our other apps</span></span><button class="btn s24" data-act="guide" data-v="apps" data-k="set-apps">See apps</button></div>'
+      + `<div class="srow"><span class="t"><b>iokig.com</b><span>The project page and the changelog</span></span><button class="btn s24" data-act="site" data-k="set-site">Open</button></div>`
       + '</div></div></div></div>';
   }
 
@@ -1260,6 +1262,7 @@
       case 'dashboard': invoke('open_dashboard'); break;
       case 'dash-target': invoke('open_dashboard', { target: { period: S.period.stats, [t.dataset.kind]: t.dataset.name } }); break;
       case 'add': startAdd(); break;
+      case 'guide': invoke('open_welcome', { page: v || null }); break;
       case 'add-detected': addDetected(t.dataset.kind); break;
       case 'refresh': refresh(id); break;
       case 'open-provider': invoke('open_provider', { accountId: id }); break;

@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Tokenrunway's own windows (popover, dashboard): core IPC and events only. Provider login windows get none.",
+  "description": "Tokenrunway's own windows (popover, dashboard, welcome guide): core IPC and events only. Provider login windows get none.",
   "windows": [
     "popover",
-    "dashboard"
+    "dashboard",
+    "welcome"
   ],
   "permissions": [
     "core:default"

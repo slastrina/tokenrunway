@@ -297,6 +297,26 @@ any window, tray icon or single-instance check starts (src-tauri/src/cli.rs; for
 - `status.json` carries `agentPauseLeft` for this. Credit windows carry `absUsd` (the dollars, on
   a line of their own) as set by `creditsShow` (`both` | `credits` | `dollars`).
 
+### 6.8 Welcome guide (src-tauri/src/welcome.rs, src/welcome.*)
+A window of five pages for a new user, after Undernotch's: a small moving picture (still with
+reduced motion) above the real controls for that step.
+1. **Welcome**: signed-in tools found on this computer, each with Connect.
+2. **What do you want to see?**: the menubar label, and what the colours mean.
+3. **Know before you run out**: the three main notifications, quiet hours and a test.
+4. **Let agents pause themselves**: connect agent apps, with the same preview and Confirm as Settings.
+5. **You're all set**: start at login, the update check, and iokig's other apps.
+
+Nothing is required: every choice is saved as it's made and every page can be skipped. It opens at
+launch until it's finished or closed (`welcomed` in settings.json; quitting with it open doesn't
+count), and only when no account is set up, so an update never interrupts someone already using the
+app. Later it's in Settings → General and the tray menu.
+
+**More from iokig** shows Pakyard first, then up to five others for this system. The list is
+Pakyard's own (`catalog/lists/iokig.json` in its repository). `core/src/iokig.json` is a copy, shown at once;
+the present one is fetched from GitHub only when that page is opened, with nothing about the user in
+the request. It keeps desktop apps with an https page, and the window opens them by id, so it can't be
+pointed at another address. Icons are bundled in `src/apps`; an app without one gets its first letter.
+
 ## 7. Architecture
 
 ```

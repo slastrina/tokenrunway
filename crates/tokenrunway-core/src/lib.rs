@@ -17,6 +17,7 @@ pub mod insights;
 pub mod live;
 pub mod local;
 pub mod model;
+pub mod more_apps;
 pub mod pricing;
 pub mod rattleboard;
 pub mod stats;

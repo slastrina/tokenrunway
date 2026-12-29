@@ -4,7 +4,7 @@
 //!
 //! Events the windows get: `tr://state` (the AppView, whenever it changes), `tr://stats-changed`
 //! (an ingest added events), `tr://show` (the popover view to show: "last" for the tab it was
-//! left on, "now", "settings", "update"), `tr://info` and `tr://update-progress` (updates).
+//! left on, "now", "settings", "update", "add"), `tr://welcome-page` (welcome.rs), `tr://info` and `tr://update-progress` (updates).
 
 mod activity;
 mod agents;
@@ -19,6 +19,7 @@ mod recap;
 mod state;
 mod tray;
 mod updates;
+mod welcome;
 
 pub use state::AppState;
 use std::sync::Mutex;
@@ -256,6 +257,12 @@ pub fn run() {
             commands::snooze,
             commands::open_dashboard,
             commands::open_settings,
+            welcome::open_welcome,
+            welcome::take_welcome_page,
+            welcome::close_welcome,
+            welcome::open_add_account,
+            welcome::more_apps,
+            welcome::open_more_app,
             board::rattleboard_detect,
             board::rattleboard_connect,
             board::rattleboard_test,
@@ -303,6 +310,7 @@ pub fn run() {
                     let _ = if want { al.enable() } else { al.disable() };
                 }
             }
+            welcome::startup(&h);
             activity::start(&h);
             tauri::async_runtime::spawn(poll::run(h.clone()));
             tauri::async_runtime::spawn(prices::run(h.clone()));
@@ -312,6 +320,11 @@ pub fn run() {
         // Login windows (`login-<account id>`, login.rs) watch their own close; closing one, like
         // closing the dashboard, must not quit the app (see ExitRequested below).
         .on_window_event(|w, e| {
+            if w.label() == welcome::LABEL {
+                if let WindowEvent::CloseRequested { .. } = e {
+                    welcome::closed(w.app_handle());
+                }
+            }
             if w.label() == "popover" {
                 if let WindowEvent::Focused(false) = e {
                     let _ = w.hide();

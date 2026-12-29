@@ -444,7 +444,15 @@
     get_insights: ({ period, project }) => insights(period, project),
     get_session: ({ sessionId }) => session(sessionId),
     take_dashboard_target: () => { const t = dashTarget; dashTarget = null; return t; },
-    list_detected: () => detected,
+    open_welcome: ({ page } = {}) => { window.open('welcome.html' + (page ? '?page=' + page : ''), '_blank'); },
+    take_welcome_page: () => null,
+    close_welcome: () => { console.log('mock: guide closed'); },
+    open_add_account: () => null,
+    // The first few of iokig.json; ?apps=new adds one this version has no picture of.
+    more_apps: ({ fresh }) => [['pakyard', 'Pakyard'], ['rattleboard', 'Rattleboard'], ['slotload', 'Slotload'], ['undernotch', 'Undernotch'], ['third-eye', 'Third Eye'], ...(fresh && q.get('apps') === 'new' ? [['new-one', 'New One']] : [['caffeinate-menubar', 'Caffeinate Menubar']])]
+      .map(([id, name]) => ({ id, name, description: name, homepage: 'https://iokig.com/' + id })),
+    open_more_app: ({ id }) => { window.open('https://iokig.com/' + id, '_blank'); },
+    list_detected: () => detected.filter((d) => !app.accounts.some((a) => a.provider === d.provider)),
     agents_list: () => ({ exe: '/Applications/Tokenrunway.app/Contents/MacOS/tokenrunway', warning: null, harnesses: [
       { id: 'claude-code', name: 'Claude Code', installed: true, connected: q.get('agents') === 'on', skill: true, skillOn: false, enforce: true, enforceOn: q.get('agents') === 'on', watches: 'Claude', config: '~/.claude.json', note: 'Start a new Claude Code session to pick it up.' },
       { id: 'codex', name: 'Codex CLI', installed: true, connected: false, skill: true, watches: 'ChatGPT', config: '~/.codex/config.toml', note: 'Start a new Codex session to pick it up.' },
